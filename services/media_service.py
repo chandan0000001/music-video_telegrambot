@@ -225,7 +225,9 @@ class MediaService:
         EJS challenge execution unless explicitly requested via use_js_runtime=True.
         """
         from config import get_cookie_file, YTDLP_PROXY
-        opts: Dict[str, Any] = {}
+        opts: Dict[str, Any] = {
+            "ignoreconfig": True,
+        }
         if use_js_runtime:
             opts["remote_components"] = ["ejs:github"]
             node_bin = shutil.which("node") or shutil.which("nodejs")
