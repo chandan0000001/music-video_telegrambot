@@ -3,6 +3,7 @@ Dedicated X (Twitter) Media Downloader Handler
 Supports original high-res photos, videos, and GIFs from public X/Twitter posts.
 """
 import logging
+import asyncio
 from pathlib import Path
 from aiogram import Router, F
 from aiogram.types import (
