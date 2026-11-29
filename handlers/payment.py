@@ -289,6 +289,21 @@ async def cb_cancel_order(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer("Order cancelled.")
 
 
+def _verified_banner_text(order: dict, utr: str) -> str:
+    """Format verified payment confirmation text tailored to donations vs purchases."""
+    next_step = (
+        "❤️ *Confirming your donation receipt...*"
+        if order.get("order_type") == "donate"
+        else "🚀 *Starting fulfillment now...*"
+    )
+    return (
+        f"🎉 **Payment Verified Successfully!**\n\n"
+        f"• **Amount:** `₹{order['amount_inr']:.2f}`\n"
+        f"• **UTR:** `{utr}`\n\n"
+        f"{next_step}"
+    )
+
+
 @router.message(UserStates.waiting_for_utr)
 async def handle_utr_input(message: Message, state: FSMContext) -> None:
     """Handle 12-digit UTR text sent by user and request payment review."""
@@ -328,7 +343,7 @@ async def handle_utr_input(message: Message, state: FSMContext) -> None:
         return
 
     checking_msg = await message.answer(
-        f"⏳ *Verifying UTR* `{text}` *for payment review...*",
+        f"⏳ *Queued UTR* `{text}` *for synchronized payment verification...*",
         parse_mode="Markdown"
     )
 
@@ -342,10 +357,7 @@ async def handle_utr_input(message: Message, state: FSMContext) -> None:
     if verified:
         await state.clear()
         await checking_msg.edit_text(
-            f"🎉 **Payment Verified Successfully!**\n\n"
-            f"• **Amount:** `₹{order['amount_inr']:.2f}`\n"
-            f"• **UTR:** `{text}`\n\n"
-            f"🚀 *Starting fulfillment now...*",
+            _verified_banner_text(order, text),
             parse_mode="Markdown"
         )
         # Notify Admin with permanent proof receipt
@@ -404,10 +416,7 @@ async def cb_recheck_utr(callback: CallbackQuery, state: FSMContext) -> None:
 
         if callback.message:
             await callback.message.edit_text(
-                f"🎉 **Payment Verified Successfully!**\n\n"
-                f"• **Amount:** `₹{order['amount_inr']:.2f}`\n"
-                f"• **UTR:** `{utr}`\n\n"
-                f"🚀 *Starting fulfillment now...*",
+                _verified_banner_text(order, utr),
                 parse_mode="Markdown"
             )
             await fulfill_paid_order(callback.message, order)
@@ -432,10 +441,7 @@ async def cb_recheck_utr(callback: CallbackQuery, state: FSMContext) -> None:
         await state.clear()
         if callback.message:
             await callback.message.edit_text(
-                f"🎉 **Payment Verified Successfully!**\n\n"
-                f"• **Amount:** `₹{order['amount_inr']:.2f}`\n"
-                f"• **UTR:** `{utr}`\n\n"
-                f"🚀 *Starting fulfillment now...*",
+                _verified_banner_text(order, utr),
                 parse_mode="Markdown"
             )
             await notify_admin_payment_proof(callback.bot, order, utr, user_name, user_id, auto_verified=True)

@@ -13,10 +13,12 @@ import html as html_lib
 import imaplib
 import logging
 import re
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from email.header import decode_header
 from email.utils import parseaddr, parsedate_to_datetime
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 
 from config import (
     ENABLE_GMAIL_AUTO_VERIFY,
@@ -112,11 +114,18 @@ class GmailService:
         app_password: str = GMAIL_APP_PASSWORD,
         auto_verify: bool = ENABLE_GMAIL_AUTO_VERIFY,
         allowed_senders: tuple[str, ...] = PAYMENT_EMAIL_SENDERS,
+        batch_cache_ttl: float = 4.0,
+        retry_delay: float = 2.5,
     ):
         self.user = (user or "").strip()
         self.app_password = (app_password or "").replace(" ", "").strip()
         self.auto_verify = bool(auto_verify)
         self.allowed_senders = tuple(s.lower() for s in allowed_senders if s)
+        self.batch_cache_ttl = max(0.0, float(batch_cache_ttl))
+        self.retry_delay = max(0.0, float(retry_delay))
+        self._imap_sync_lock = threading.Lock()
+        self._batch_cache_ts: float = 0.0
+        self._batch_cache_emails: List[bytes] = []
 
     def _is_valid_fampay_credit_email(
         self,
@@ -184,6 +193,114 @@ class GmailService:
 
         return True, f"✅ Payment of ₹{float(expected_amount):.2f} verified via FamApp receipt!"
 
+    def _fetch_recent_famapp_emails(
+        self,
+        force_after_ts: Optional[float] = None,
+    ) -> Tuple[Optional[List[bytes]], Optional[str], float]:
+        """Serialize IMAP logins and share a short-TTL INBOX snapshot across queued requests."""
+        with self._imap_sync_lock:
+            now = time.monotonic()
+            cache_fresh = (
+                self._batch_cache_ts > 0.0
+                and (now - self._batch_cache_ts) < self.batch_cache_ttl
+            )
+            already_refreshed = (
+                force_after_ts is not None and self._batch_cache_ts > force_after_ts
+            )
+            if (force_after_ts is None and cache_fresh) or already_refreshed:
+                return list(self._batch_cache_emails), None, self._batch_cache_ts
+
+            since_date = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%d-%b-%Y")
+            sender_domain = (
+                self.allowed_senders[0].split("@")[-1]
+                if self.allowed_senders and "@" in self.allowed_senders[0]
+                else "famapp.in"
+            )
+            imap: Optional[imaplib.IMAP4_SSL] = None
+            try:
+                imap = imaplib.IMAP4_SSL("imap.gmail.com", 993, timeout=10)
+                imap.login(self.user, self.app_password)
+                status, _ = imap.select("INBOX", readonly=True)
+                if status != "OK":
+                    return None, "Could not open Gmail INBOX for payment check.", 0.0
+
+                status, data = imap.search(None, "SINCE", since_date, "FROM", sender_domain)
+                if status != "OK":
+                    return None, "Could not search Gmail INBOX for FamApp emails.", 0.0
+
+                fetched: List[bytes] = []
+                if data and data[0]:
+                    for msg_id in reversed(data[0].split()[-30:]):
+                        f_status, msg_data = imap.fetch(msg_id, "(RFC822)")
+                        if f_status != "OK" or not msg_data:
+                            continue
+                        for part in msg_data:
+                            if (
+                                isinstance(part, tuple)
+                                and len(part) >= 2
+                                and isinstance(part[1], (bytes, bytearray))
+                            ):
+                                fetched.append(bytes(part[1]))
+
+                snapshot_ts = time.monotonic()
+                self._batch_cache_emails = fetched
+                self._batch_cache_ts = snapshot_ts
+                return list(fetched), None, snapshot_ts
+            except Exception as e:
+                logger.warning(f"Gmail IMAP verification error: {e}")
+                return None, "Could not check Gmail right now; awaiting admin review.", 0.0
+            finally:
+                if imap is not None:
+                    try:
+                        imap.close()
+                    except Exception:
+                        pass
+                    try:
+                        imap.logout()
+                    except Exception:
+                        pass
+
+    def _sync_check_utr_with_ts(
+        self,
+        utr: str,
+        expected_amount: float,
+        order_created_at: Optional[str] = None,
+        force_after_ts: Optional[float] = None,
+    ) -> Tuple[bool, str, float]:
+        """Validate pre-conditions, fetch/reuse queued INBOX snapshot, and match UTR + amount."""
+        if not self.user or not self.app_password:
+            return False, "Gmail credentials not configured.", 0.0
+
+        utr_clean = (utr or "").strip()
+        if not re.fullmatch(r"\d{12}", utr_clean):
+            return False, f"Invalid UTR format: '{utr_clean}'. Expected exactly 12 numeric digits.", 0.0
+
+        if not self.auto_verify:
+            return False, "Manual payment review required; email auto-verification is disabled.", 0.0
+
+        emails, err_msg, snapshot_ts = self._fetch_recent_famapp_emails(force_after_ts=force_after_ts)
+        if emails is None:
+            return False, err_msg or "Could not check Gmail right now; awaiting admin review.", snapshot_ts
+        if not emails:
+            return False, "FamApp payment email not received yet. Try Check Again in a few seconds.", snapshot_ts
+
+        utr_mismatch_reason: Optional[str] = None
+        for raw_email in emails:
+            ok, reason = self._is_valid_fampay_credit_email(
+                raw_email,
+                utr=utr_clean,
+                expected_amount=expected_amount,
+                order_created_at=order_created_at,
+            )
+            if ok:
+                return True, reason, snapshot_ts
+            if "UTR not found" not in reason and utr_mismatch_reason is None:
+                utr_mismatch_reason = reason
+
+        if utr_mismatch_reason:
+            return False, f"Manual review needed ({utr_mismatch_reason})", snapshot_ts
+        return False, "FamApp payment email not received yet. Try Check Again in a few seconds.", snapshot_ts
+
     def _sync_check_utr(
         self,
         utr: str,
@@ -191,60 +308,8 @@ class GmailService:
         order_created_at: Optional[str] = None,
     ) -> Tuple[bool, str]:
         """Connect read-only to Gmail IMAP and check recent FamApp credit alerts for exact UTR + amount."""
-        if not self.user or not self.app_password:
-            return False, "Gmail credentials not configured."
-
-        utr_clean = (utr or "").strip()
-        if not re.fullmatch(r"\d{12}", utr_clean):
-            return False, f"Invalid UTR format: '{utr_clean}'. Expected exactly 12 numeric digits."
-
-        if not self.auto_verify:
-            return False, "Manual payment review required; email auto-verification is disabled."
-
-        since_date = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%d-%b-%Y")
-        imap: Optional[imaplib.IMAP4_SSL] = None
-        try:
-            imap = imaplib.IMAP4_SSL("imap.gmail.com", 993, timeout=10)
-            imap.login(self.user, self.app_password)
-            status, _ = imap.select("INBOX", readonly=True)
-            if status != "OK":
-                return False, "Could not open Gmail INBOX for payment check."
-
-            status, data = imap.search(None, "SINCE", since_date, "TEXT", utr_clean)
-            if status != "OK" or not data or not data[0]:
-                return False, "FamApp payment email not received yet. Try Check Again in a few seconds."
-
-            msg_ids = data[0].split()[-5:]
-            last_reason = "No matching verified FamApp credit email found yet."
-            for msg_id in reversed(msg_ids):
-                f_status, msg_data = imap.fetch(msg_id, "(RFC822)")
-                if f_status != "OK" or not msg_data:
-                    continue
-                for part in msg_data:
-                    if isinstance(part, tuple) and len(part) >= 2 and isinstance(part[1], (bytes, bytearray)):
-                        ok, reason = self._is_valid_fampay_credit_email(
-                            bytes(part[1]),
-                            utr=utr_clean,
-                            expected_amount=expected_amount,
-                            order_created_at=order_created_at,
-                        )
-                        if ok:
-                            return True, reason
-                        last_reason = reason
-            return False, f"Manual review needed ({last_reason})"
-        except Exception as e:
-            logger.warning(f"Gmail IMAP verification error for UTR {utr_clean}: {e}")
-            return False, "Could not check Gmail right now; awaiting admin review."
-        finally:
-            if imap is not None:
-                try:
-                    imap.close()
-                except Exception:
-                    pass
-                try:
-                    imap.logout()
-                except Exception:
-                    pass
+        ok, reason, _ = self._sync_check_utr_with_ts(utr, expected_amount, order_created_at)
+        return ok, reason
 
     async def verify_utr_payment(
         self,
@@ -252,10 +317,23 @@ class GmailService:
         expected_amount: float,
         order_created_at: Optional[str] = None,
     ) -> Tuple[bool, str]:
-        """Run IMAP UTR lookup safely in a worker thread."""
-        return await asyncio.to_thread(
-            self._sync_check_utr, utr, expected_amount, order_created_at
+        """Queue IMAP UTR verification with a shared short-TTL batch cache and automatic delayed retry."""
+        ok, reason, snapshot_ts = await asyncio.to_thread(
+            self._sync_check_utr_with_ts, utr, expected_amount, order_created_at, None
         )
+        if ok or snapshot_ts == 0.0 or reason.startswith("Manual review needed"):
+            return ok, reason
+
+        if self.retry_delay > 0:
+            await asyncio.sleep(self.retry_delay)
+            ok, reason, _ = await asyncio.to_thread(
+                self._sync_check_utr_with_ts,
+                utr,
+                expected_amount,
+                order_created_at,
+                snapshot_ts,
+            )
+        return ok, reason
 
 
 gmail_service = GmailService()

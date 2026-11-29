@@ -425,3 +425,136 @@ def test_gmail_famapp_auto_verify_strict_security():
     stale_mail = _make_raw_famapp_email(date_dt=now_utc - timedelta(minutes=15))
     ok, _ = svc._is_valid_fampay_credit_email(stale_mail, "669916217795", 19.0, order_created)
     assert ok is False
+
+
+@pytest.mark.asyncio
+async def test_gmail_bulk_concurrent_queue_coalesces_imap_connections(monkeypatch):
+    """Concurrent UTR checks queue behind a single IMAP batch snapshot instead of hitting Gmail 15 times."""
+    import services.gmail_service as gs
+
+    now_utc = datetime.now(timezone.utc)
+    order_created = (now_utc - timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M:%S")
+    batch_size = 15
+    raw_by_id = {}
+    targets = []
+    for i in range(batch_size):
+        utr = f"6699162177{i:02d}"
+        amt = float(4 + i)
+        msg_id = str(i + 1).encode()
+        raw_by_id[msg_id] = _make_raw_famapp_email(
+            subject=f"You received ₹{amt:.1f} in your FamX account",
+            body_html=f"<p>You have successfully received ₹{amt:.2f}</p><p>UTR : {utr}</p>",
+            date_dt=now_utc,
+        )
+        targets.append((utr, amt))
+
+    calls = {"imap_logins": 0}
+
+    class FakeIMAP:
+        def __init__(self, host, port, timeout=10):
+            calls["imap_logins"] += 1
+
+        def login(self, user, password):
+            return "OK", [b"Logged in"]
+
+        def select(self, mailbox, readonly=True):
+            return "OK", [b"15"]
+
+        def search(self, charset, *criteria):
+            return "OK", [b" ".join(raw_by_id.keys())]
+
+        def fetch(self, msg_id, parts):
+            return "OK", [(b"1 (RFC822)", raw_by_id[msg_id])]
+
+        def close(self):
+            return "OK", []
+
+        def logout(self):
+            return "BYE", []
+
+    monkeypatch.setattr(gs.imaplib, "IMAP4_SSL", FakeIMAP)
+    svc = gs.GmailService(
+        "bot@gmail.com",
+        "abcd efgh ijkl mnop",
+        auto_verify=True,
+        batch_cache_ttl=4.0,
+        retry_delay=0.02,
+    )
+
+    results = await asyncio.gather(
+        *(svc.verify_utr_payment(utr, amt, order_created) for utr, amt in targets)
+    )
+    assert all(ok for ok, _ in results)
+    assert calls["imap_logins"] == 1
+
+
+@pytest.mark.asyncio
+async def test_gmail_delayed_email_auto_retries_once(monkeypatch):
+    """Queued requests whose FamApp alert arrives slightly late coalesce into 1 automatic retry fetch."""
+    import services.gmail_service as gs
+
+    now_utc = datetime.now(timezone.utc)
+    order_created = (now_utc - timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M:%S")
+    targets = [(f"7788990011{i:02d}", float(10 + i)) for i in range(3)]
+    raw_by_id = {
+        str(i + 1).encode(): _make_raw_famapp_email(
+            subject=f"You received ₹{amt:.1f} in your FamX account",
+            body_html=f"<p>You have successfully received ₹{amt:.2f}</p><p>UTR : {utr}</p>",
+            date_dt=now_utc,
+        )
+        for i, (utr, amt) in enumerate(targets)
+    }
+
+    calls = {"imap_logins": 0}
+
+    class DelayedFakeIMAP:
+        def __init__(self, host, port, timeout=10):
+            calls["imap_logins"] += 1
+            self.attempt = calls["imap_logins"]
+
+        def login(self, user, password):
+            return "OK", [b"Logged in"]
+
+        def select(self, mailbox, readonly=True):
+            return "OK", [b"3"]
+
+        def search(self, charset, *criteria):
+            if self.attempt == 1:
+                return "OK", [b""]
+            return "OK", [b" ".join(raw_by_id.keys())]
+
+        def fetch(self, msg_id, parts):
+            return "OK", [(b"1 (RFC822)", raw_by_id[msg_id])]
+
+        def close(self):
+            return "OK", []
+
+        def logout(self):
+            return "BYE", []
+
+    monkeypatch.setattr(gs.imaplib, "IMAP4_SSL", DelayedFakeIMAP)
+    svc = gs.GmailService(
+        "bot@gmail.com",
+        "abcd efgh ijkl mnop",
+        auto_verify=True,
+        batch_cache_ttl=4.0,
+        retry_delay=0.05,
+    )
+
+    results = await asyncio.gather(
+        *(svc.verify_utr_payment(utr, amt, order_created) for utr, amt in targets)
+    )
+    assert all(ok for ok, _ in results)
+    assert calls["imap_logins"] == 2
+
+
+def test_donation_verified_banner_text():
+    """Donation confirmations show gratitude copy instead of paid-media fulfillment wording."""
+    from handlers.payment import _verified_banner_text
+
+    donate_banner = _verified_banner_text({"order_type": "donate", "amount_inr": 10.0}, "669916217795")
+    assert "Confirming your donation receipt" in donate_banner
+    assert "Starting fulfillment" not in donate_banner
+
+    plan_banner = _verified_banner_text({"order_type": "subscription", "amount_inr": 19.0}, "669916217795")
+    assert "Starting fulfillment" in plan_banner

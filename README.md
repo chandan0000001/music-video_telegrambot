@@ -721,7 +721,7 @@ Current controls include:
 - **Payment ownership & strict approval:** Submission, cancellation, and recheck verify the acting user's order ownership. `mark_order_paid()` enforces strict pending/non-expired/unique-UTR atomic transactions with no permissive fallback override.
 - **Per-order fulfillment lock:** Orders track `fulfilled_at` in SQLite (`claim_order_fulfillment()`), preventing repeated paid media deliveries or double admin approval triggers on duplicate clicks or concurrent rechecks.
 - **Atomic premium quota consumption:** Daily HD subscription quotas use a conditional SQLite write (`WHERE ... used < daily_limit` with midnight rollover) so concurrent requests cannot claim the final quota unit twice.
-- **Payment review:** Email-only approval is disabled. An administrator verifies bank/provider credit; verification attempts are counted in SQLite.
+- **Payment & donation verification:** Email auto-verification is disabled by default (`ENABLE_GMAIL_AUTO_VERIFY=false`), keeping payments in manual admin review unless explicitly enabled with a Gmail App Password. When enabled, `GmailService` strictly validates `no-reply@famapp.in` sender headers, `DKIM=pass` (+ `SPF`/`DMARC`), incoming credit direction (rejecting outgoing payments), order timestamp window, exact INR amount, and 12-digit UTR — queued behind a serialized single-flight batch IMAP cache (`4s` snapshot + `2.5s` delayed retry) to avoid Gmail IMAP connection limits during bulk verification. Verification attempts are tracked in SQLite.
 - **Balanced queue & privacy controls:** Admin upload bypasses do not decrement counted upload slots held by other users, and `/history` routes personal search/download history to private DM when invoked outside private chats.
 - **Active temp job protection:** Download/upload job directories are tracked in an active registry so low-disk cleanup sweeps skip active or upload-queued folders.
 - **Access controls:** Message and callback middleware checks blocked users and throttles requests, including download/search/coupon callbacks. Admin handlers check configured IDs.
@@ -746,7 +746,7 @@ pytest tests/ -v
 
 Latest verified suite result:
 ```text
-============================= 213 passed in 22.39s =============================
+============================= 217 passed in 22.54s =============================
 ```
 
 ---
