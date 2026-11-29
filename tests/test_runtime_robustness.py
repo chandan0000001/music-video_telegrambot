@@ -191,10 +191,27 @@ async def test_embed_audio_metadata_stream_copies_mp3(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_animation_timeout_does_not_block_pipeline():
-    """Verify send_download_animation returns None quickly on upload timeout or FloodWait."""
-    from utils.animation_helper import send_download_animation
+async def test_animation_floodwait_and_task_vanish_cleanup():
+    """Verify FloodWait skips sleep and background animation Tasks always get deleted."""
+    from aiogram.exceptions import TelegramRetryAfter
+    from utils.animation_helper import send_download_animation, vanish_download_animation
 
+    # 1. FloodWait returns None immediately without sleeping
     bot = MagicMock()
-    bot.send_animation = AsyncMock(side_effect=asyncio.TimeoutError)
+    bot.send_animation = AsyncMock(side_effect=TelegramRetryAfter(method=MagicMock(), message='Too Many Requests', retry_after=5))
     assert await send_download_animation(bot, 123) is None
+
+    # 2. Background animation task completing slightly slowly is awaited & deleted cleanly
+    sent_msg = MagicMock()
+    sent_msg.delete = AsyncMock()
+
+    async def slow_send(**kwargs):
+        await asyncio.sleep(0.05)
+        return sent_msg
+
+    bot2 = MagicMock()
+    bot2.send_animation = AsyncMock(side_effect=slow_send)
+    anim_task = asyncio.create_task(send_download_animation(bot2, 123))
+    vanished = await vanish_download_animation(anim_task, delay=0.0)
+    assert vanished is True
+    sent_msg.delete.assert_awaited_once()

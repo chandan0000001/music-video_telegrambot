@@ -132,7 +132,7 @@ async def _execute_twitter_download(message: Message, url: str, check_spam: bool
 
     # Send companion entertainment animation right away so user sees it during inspecting, downloading, and uploading
     chat_id = message.chat.id if message and message.chat else user_id
-    anim_msg = await send_download_animation(message.bot, chat_id)
+    anim_msg = asyncio.create_task(send_download_animation(message.bot, chat_id))
     status_msg = await message.answer("🔍 *Inspecting X (Twitter) media...*", parse_mode="Markdown")
 
     success, media_items, err_msg = await twitter_service.get_tweet_media(url)
@@ -368,9 +368,12 @@ async def _execute_twitter_download(message: Message, url: str, check_spam: bool
             status="completed"
         )
 
-        # Vanish the progress status message and animation cleanly
-        await up_reporter.vanish(delay=0.3)
-        await vanish_download_animation(anim_msg, delay=0.3)
+        # Vanish the progress status message and animation cleanly in parallel
+        await asyncio.gather(
+            up_reporter.vanish(delay=0.1),
+            vanish_download_animation(anim_msg, delay=0.1),
+            return_exceptions=True,
+        )
 
     except Exception as e:
         logger.error(f"Error delivering Twitter media to user {user_id}: {e}", exc_info=True)

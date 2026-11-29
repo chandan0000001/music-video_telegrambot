@@ -347,7 +347,7 @@ async def _execute_instagram_download(message: Message, url: str, check_spam: bo
         return
 
     chat_id = message.chat.id if message and message.chat else user_id
-    anim_msg = await send_download_animation(message.bot, chat_id)
+    anim_msg = asyncio.create_task(send_download_animation(message.bot, chat_id))
     status_msg = await message.answer("🔍 *Inspecting Instagram link...*", parse_mode="Markdown")
 
     info_tuple = extract_instagram_info(url)
@@ -603,9 +603,12 @@ async def _execute_instagram_download(message: Message, url: str, check_spam: bo
             status="completed"
         )
 
-        # Vanish the progress status message and animation cleanly
-        await up_reporter.vanish(delay=0.3)
-        await vanish_download_animation(anim_msg, delay=0.3)
+        # Vanish the progress status message and animation cleanly in parallel
+        await asyncio.gather(
+            up_reporter.vanish(delay=0.1),
+            vanish_download_animation(anim_msg, delay=0.1),
+            return_exceptions=True,
+        )
 
     except Exception as e:
         logger.error(f"Error delivering Instagram media to user {user_id}: {e}", exc_info=True)

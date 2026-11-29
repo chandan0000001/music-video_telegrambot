@@ -46,34 +46,28 @@ async def send_download_animation(bot: Bot, chat_id: int) -> Optional[Message]:
         # 1. If file_id is cached, deliver immediately (0.05s response time)
         if file_key in _FILE_ID_CACHE:
             try:
-                anim_msg = await asyncio.wait_for(
-                    bot.send_animation(
-                        chat_id=chat_id,
-                        animation=_FILE_ID_CACHE[file_key],
-                        disable_notification=True
-                    ),
-                    timeout=2.0,
+                anim_msg = await bot.send_animation(
+                    chat_id=chat_id,
+                    animation=_FILE_ID_CACHE[file_key],
+                    disable_notification=True
                 )
                 return anim_msg
             except TelegramBadRequest:
                 _FILE_ID_CACHE.pop(file_key, None)
-            except (TelegramRetryAfter, asyncio.TimeoutError):
+            except TelegramRetryAfter:
                 return None
             except Exception as e:
                 logger.debug(f"Failed sending cached animation {file_key}: {e}")
 
-        # 2. Upload file directly with bounded timeout so cold uploads never delay media pipeline
+        # 2. Upload file directly without cancelling mid-POST (cancelling mid-upload leaks orphaned GIFs)
         input_file = FSInputFile(str(chosen))
         try:
-            anim_msg = await asyncio.wait_for(
-                bot.send_animation(
-                    chat_id=chat_id,
-                    animation=input_file,
-                    disable_notification=True
-                ),
-                timeout=2.5,
+            anim_msg = await bot.send_animation(
+                chat_id=chat_id,
+                animation=input_file,
+                disable_notification=True
             )
-        except (TelegramRetryAfter, asyncio.TimeoutError):
+        except TelegramRetryAfter:
             return None
 
         # 3. Cache the newly generated file_id
@@ -86,14 +80,26 @@ async def send_download_animation(bot: Bot, chat_id: int) -> Optional[Message]:
         return None
 
 
-async def vanish_download_animation(anim_msg: Optional[Message], delay: float = 0.2) -> bool:
+async def vanish_download_animation(anim_msg: Optional[Message | asyncio.Task], delay: float = 0.2) -> bool:
     """
     Safely delete the animation message once the media has arrived or on abort.
+    Supports awaiting an in-flight background send_download_animation Task so a
+    slow upload completing just after download ends is still cleaned up cleanly.
     """
     if not anim_msg:
         return True
     try:
-        return await vanish_status_message(anim_msg, delay=delay)
+        target_msg: Optional[Message]
+        if isinstance(anim_msg, asyncio.Task) or asyncio.isfuture(anim_msg):
+            try:
+                target_msg = await asyncio.wait_for(anim_msg, timeout=5.0)
+            except Exception:
+                return False
+            if not target_msg:
+                return True
+        else:
+            target_msg = anim_msg
+        return await vanish_status_message(target_msg, delay=delay)
     except Exception as e:
         logger.debug(f"Error vanishing download animation: {e}")
         return False

@@ -241,9 +241,9 @@ async def cb_start_audio_download(callback: CallbackQuery) -> None:
             return
         acquired_slot = True
 
-        # Ensure companion entertainment animation is active
+        # Start companion entertainment animation non-blocking so download starts immediately
         if not anim_msg:
-            anim_msg = await send_download_animation(callback.bot, chat_id)
+            anim_msg = asyncio.create_task(send_download_animation(callback.bot, chat_id))
 
         retry_cb = f"adl:{video_id}:{selected_format}:{bitrate}"
         back_cb = f"opt_audio:{video_id}"
@@ -317,8 +317,11 @@ async def cb_start_audio_download(callback: CallbackQuery) -> None:
 
         if sent:
             await db.update_download_status(download_id, "completed")
-            await vanish_status_message(status_msg, delay=0.3)
-            await vanish_download_animation(anim_msg, delay=0.3)
+            await asyncio.gather(
+                vanish_status_message(status_msg, delay=0.1),
+                vanish_download_animation(anim_msg, delay=0.1),
+                return_exceptions=True,
+            )
         else:
             await vanish_download_animation(anim_msg)
             await db.update_download_status(download_id, "failed")

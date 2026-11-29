@@ -325,7 +325,7 @@ async def execute_video_download_pipeline(
     back_cb = f"opt_video:{video_id}"
 
     if anim_msg is None:
-        anim_msg = await send_download_animation(bot, chat_id)
+        anim_msg = asyncio.create_task(send_download_animation(bot, chat_id))
 
     try:
         media_title = video_title or f"YouTube Video ({video_id})"
@@ -441,8 +441,11 @@ async def execute_video_download_pipeline(
 
         if sent:
             await db.update_download_status(download_id, "completed")
-            await vanish_status_message(status_msg, delay=0.3)
-            await vanish_download_animation(anim_msg, delay=0.3)
+            await asyncio.gather(
+                vanish_status_message(status_msg, delay=0.1),
+                vanish_download_animation(anim_msg, delay=0.1),
+                return_exceptions=True,
+            )
         else:
             await _refund_quota_if_needed()
             await vanish_download_animation(anim_msg)
