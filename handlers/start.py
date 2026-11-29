@@ -394,39 +394,22 @@ async def cb_help_menu(callback: CallbackQuery) -> None:
 
 @router.callback_query(F.data == "cancel_action")
 async def cb_cancel_action(callback: CallbackQuery, state: FSMContext) -> None:
-    """Cancel current state and action, cleanly returning to main menu."""
+    """Cancel current inline flow cleanly without dumping a cluttered 15-button grid."""
     await state.clear()
     user_id = callback.from_user.id if callback.from_user else 0
     from utils.selection_session import selection_session_manager
     selection_session_manager.clear_session(user_id)
-    first_name = (callback.from_user.first_name or "Music Lover") if callback.from_user else "Music Lover"
     is_admin = user_id in ADMIN_IDS
-    welcome = get_welcome_text(first_name)
 
     if callback.message:
-        if callback.message.photo:
-            try:
-                await callback.message.delete()
-            except Exception:
-                pass
-            await callback.message.answer(
-                text=f"Action cancelled.\n\n{welcome}",
-                reply_markup=get_main_menu_keyboard(is_admin=is_admin),
-                parse_mode="HTML"
-            )
-        else:
-            try:
-                await callback.message.edit_text(
-                    text=f"Action cancelled.\n\n{welcome}",
-                    reply_markup=get_main_menu_keyboard(is_admin=is_admin),
-                    parse_mode="HTML"
-                )
-            except Exception:
-                await callback.message.answer(
-                    text=f"Action cancelled.\n\n{welcome}",
-                    reply_markup=get_main_menu_keyboard(is_admin=is_admin),
-                    parse_mode="HTML"
-                )
+        try:
+            await callback.message.delete()
+        except Exception:
+            pass
+        await callback.message.answer(
+            text="❌ Cancelled. Choose an option below or paste any link.",
+            reply_markup=get_home_reply_keyboard(is_admin),
+        )
     await callback.answer("Cancelled")
 
 

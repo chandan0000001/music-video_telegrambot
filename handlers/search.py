@@ -336,11 +336,12 @@ async def handle_user_text(message: Message, state: FSMContext) -> None:
         await state.clear()
         user_name = user.first_name if user else "Music Lover"
         from handlers.start import get_welcome_text
-        from keyboards.main_menu import get_main_menu_keyboard
+        from keyboards.main_menu import get_home_reply_keyboard
+        is_admin = bool(user and user.id in ADMIN_IDS)
         await message.answer(
             text=get_welcome_text(user_name),
-            reply_markup=get_main_menu_keyboard(is_admin=bool(user and user.id in ADMIN_IDS)),
-            parse_mode="HTML"
+            reply_markup=get_home_reply_keyboard(is_admin),
+            parse_mode="HTML",
         )
         return
 

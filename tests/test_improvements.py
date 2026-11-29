@@ -171,7 +171,8 @@ async def test_admin_document_accepts_chrome_cookie_export_name(tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_cancel_phrase_does_not_leak_admin_button_to_regular_user():
-    """Regular users typing cancel must not see the Admin button."""
+    """Regular users typing cancel must get Quick Bar back cleanly without Admin button or 15-button grid."""
+    from aiogram.types import ReplyKeyboardMarkup
     from handlers.search import handle_user_text
 
     msg = MagicMock(spec=Message)
@@ -185,9 +186,10 @@ async def test_cancel_phrase_does_not_leak_admin_button_to_regular_user():
         await handle_user_text(msg, state)
 
     kb = msg.answer.call_args.kwargs["reply_markup"]
-    callbacks = [btn.callback_data for row in kb.inline_keyboard for btn in row if btn.callback_data]
-    assert "admin:dashboard" not in callbacks
-    assert "menu:plan" in callbacks
+    assert isinstance(kb, ReplyKeyboardMarkup)
+    labels = [btn.text for row in kb.keyboard for btn in row]
+    assert "⚙️ ADMIN" not in labels
+    assert "❤️ DONATE" in labels
 
 
 @pytest.mark.asyncio

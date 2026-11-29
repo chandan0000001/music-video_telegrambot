@@ -279,16 +279,12 @@ async def cb_cancel_order(callback: CallbackQuery, state: FSMContext) -> None:
             await callback.answer("Order cancelled. Returned to video options.")
             return
 
-    # Fallback / General cancel: Return to Main Menu
+    # Clean cancel without dumping 15 inline buttons over the chat
     if callback.message:
-        from handlers.start import get_welcome_text
-        from keyboards.main_menu import get_main_menu_keyboard
-        first_name = (user.first_name or "Music Lover") if user else "Music Lover"
-        welcome = get_welcome_text(first_name)
+        from keyboards.main_menu import get_home_reply_keyboard
         await callback.message.answer(
-            text=f"Order cancelled.\n\n{welcome}",
-            reply_markup=get_main_menu_keyboard(is_admin=is_admin),
-            parse_mode="HTML"
+            text="❌ Order cancelled. Choose an option below or paste any link.",
+            reply_markup=get_home_reply_keyboard(is_admin),
         )
     await callback.answer("Order cancelled.")
 

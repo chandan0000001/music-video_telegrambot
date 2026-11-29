@@ -116,13 +116,10 @@ async def process_ytmusic_input(message: Message, text: str, state: FSMContext) 
     # Check for cancel / dismiss commands or phrases
     if is_cancel_intent(text):
         await state.clear()
-        user_name = user.first_name if user else "Music Lover"
-        from handlers.start import get_welcome_text
-        from keyboards.main_menu import get_main_menu_keyboard
+        from keyboards.main_menu import get_home_reply_keyboard
         await message.answer(
-            text=get_welcome_text(user_name),
-            reply_markup=get_main_menu_keyboard(is_admin=user_id in ADMIN_IDS),
-            parse_mode="HTML"
+            text="❌ Cancelled. Choose an option below or paste any link.",
+            reply_markup=get_home_reply_keyboard(user_id in ADMIN_IDS),
         )
         return
 

@@ -102,7 +102,6 @@ HOME_ACTIONS = {
     "❔ HELP": "help",
     "❤️ DONATE": "donate",
     "🏠 MAIN MENU": "main",
-    "🙈 HIDE BAR": "hide",
     "⚙️ ADMIN": "admin",
 }
 
@@ -119,25 +118,24 @@ def _reply_keyboard(rows, placeholder):
 
 
 def get_home_reply_keyboard(is_admin: bool = False):
-    """Keep the primary menu to two rows for every user."""
+    """Keep the primary menu compact (2 rows) with Donate prominently on page 1."""
     return _reply_keyboard([
         ["▶️ YOUTUBE", "📸 INSTAGRAM", "𝕏 X/Twitter"],
-        ["🎵 SEARCH SONG", "☰ MORE"],
-    ], "Choose a platform or search for a song…")
+        ["🎵 SEARCH SONG", "❤️ DONATE", "☰ MORE"],
+    ], "Choose a platform, search a song, or donate…")
 
 
 def get_more_reply_keyboard(is_admin: bool = False):
-    """Secondary actions with Donate + always-visible route back home or to hide the bar."""
+    """Secondary actions in a clean 3-row mobile layout without Hide Bar bloat."""
     rows = [
         ["🎁 INVITE & EARN", "🎟 REDEEM COUPON"],
-        ["📜 HISTORY", "❤️ DONATE"],
+        ["📜 HISTORY", "❔ HELP"],
     ]
     if is_admin:
-        rows.append(["❔ HELP", "⚙️ ADMIN"])
+        rows.append(["⚙️ ADMIN", "🏠 MAIN MENU"])
     else:
-        rows.append(["❔ HELP"])
-    rows.append(["🏠 MAIN MENU", "🙈 HIDE BAR"])
-    return _reply_keyboard(rows, "Choose an option, return home, or hide the bar…")
+        rows.append(["🏠 MAIN MENU"])
+    return _reply_keyboard(rows, "Choose an option or return to the main menu…")
 
 
 def get_youtube_hub_keyboard() -> InlineKeyboardMarkup:

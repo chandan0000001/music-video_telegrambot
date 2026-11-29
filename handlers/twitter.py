@@ -395,13 +395,12 @@ async def handle_twitter_waiting_input(message: Message, state: FSMContext) -> N
 
     if is_cancel_intent(text):
         await state.clear()
-        user_name = message.from_user.first_name if message.from_user else "User"
-        from handlers.start import get_welcome_text
-        from keyboards.main_menu import get_main_menu_keyboard
+        from config import ADMIN_IDS
+        from keyboards.main_menu import get_home_reply_keyboard
+        is_admin = bool(message.from_user and message.from_user.id in ADMIN_IDS)
         await message.answer(
-            text=get_welcome_text(user_name),
-            reply_markup=get_main_menu_keyboard(message.from_user.id if message.from_user else 0),
-            parse_mode="HTML"
+            text="❌ Cancelled. Choose an option below or paste any link.",
+            reply_markup=get_home_reply_keyboard(is_admin),
         )
         return
 
