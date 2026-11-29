@@ -12,7 +12,7 @@ router = Router(name="home_keyboard_router")
 
 @router.message(F.text.in_(HOME_ACTIONS))
 async def handle_home_button(message: Message, state: FSMContext) -> None:
-    from handlers.start import cmd_start, cmd_help, MAIN_MENU_TEXT
+    from handlers.start import cmd_start, cmd_help, cmd_or_cb_plan, MAIN_MENU_TEXT
     from handlers.search import cmd_search
     from handlers.ytmusic import cmd_ytmusic
     from handlers.instagram import cmd_instagram
@@ -35,13 +35,15 @@ async def handle_home_button(message: Message, state: FSMContext) -> None:
         "instagram": cmd_instagram, "twitter": cmd_twitter,
         "coupon": cmd_redeem_coupon, "donate": cmd_donate, "admin": cmd_admin,
     }
-    plain_handlers = {"referral": cmd_referral, "history": cmd_history, "help": cmd_help}
+    plain_handlers = {
+        "referral": cmd_referral, "history": cmd_history, "help": cmd_help, "status": cmd_or_cb_plan,
+    }
     if action == "more":
         is_admin = bool(message.from_user and message.from_user.id in ADMIN_IDS)
         await message.answer(
             "☰ <b>MORE</b>\n────────────────────\n"
             "Rewards, history, and help below.\n"
-            "💡 Also available: /plan · /privacy · /about",
+            "💡 Also available: /status · /plan · /privacy · /about",
             parse_mode="HTML", reply_markup=get_more_reply_keyboard(is_admin),
         )
     elif action == "main":

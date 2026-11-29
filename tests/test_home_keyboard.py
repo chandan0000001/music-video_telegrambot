@@ -11,9 +11,9 @@ def test_persistent_keyboard_layout():
     keyboard = get_home_reply_keyboard()
     assert [b.text for b in keyboard.keyboard[0]] == ["❤️ DONATE", "🎵 SEARCH SONG"]
     assert [b.text for b in keyboard.keyboard[1]] == ["▶️ YOUTUBE", "📸 INSTAGRAM", "𝕏 X/Twitter"]
-    assert [b.text for b in keyboard.keyboard[2]] == ["☰ MORE"]
+    assert [b.text for b in keyboard.keyboard[2]] == ["💎 STATUS", "☰ MORE"]
     assert not keyboard.is_persistent and not keyboard.one_time_keyboard
-    assert [len(row) for row in keyboard.keyboard] == [2, 3, 1]
+    assert [len(row) for row in keyboard.keyboard] == [2, 3, 2]
     assert all(button.text in HOME_ACTIONS for row in keyboard.keyboard for button in row)
     assert all(button.text != '⚙️ ADMIN' for row in keyboard.keyboard for button in row)
 
@@ -23,6 +23,7 @@ def test_persistent_keyboard_layout():
     ('🎵 SEARCH SONG', 'handlers.search.cmd_search', '/search'),
     ('▶️ YOUTUBE MUSIC', 'handlers.ytmusic.cmd_ytmusic', '/ytmusic'),
     ('🎟 REDEEM COUPON', 'handlers.coupons.cmd_redeem_coupon', '/coupon'),
+    ('💎 STATUS', 'handlers.start.cmd_or_cb_plan', '/status'),
 ])
 async def test_reply_button_routes_command_without_label_as_query(label, target, command):
     bot = Bot(token='123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi')
@@ -45,7 +46,7 @@ async def test_reply_button_routes_command_without_label_as_query(label, target,
 async def test_more_and_main_menu_replace_keyboard_and_clear_input_state():
     bot = Bot(token='123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi')
     state = AsyncMock()
-    for label, expected_rows in [('☰ MORE', [2, 2, 1]), ('🏠 MAIN MENU', [2, 3, 1])]:
+    for label, expected_rows in [('☰ MORE', [2, 2, 1]), ('🏠 MAIN MENU', [2, 3, 2])]:
         message = Message(message_id=1, date=datetime.now(timezone.utc),
                           chat=Chat(id=123, type='private'),
                           from_user=User(id=123, first_name='Test', is_bot=False),
@@ -145,3 +146,35 @@ def test_admin_tools_only_on_more_page():
     assert '❤️ DONATE' not in user_labels  # moved cleanly to first page!
     assert '⚙️ ADMIN' in admin_labels
     assert admin_labels[-2:] == ['⚙️ ADMIN', '🏠 MAIN MENU']
+
+
+@pytest.mark.asyncio
+async def test_status_button_shows_active_plan(tmp_path):
+    """Tapping 💎 STATUS or running /status renders the user's currently active plan."""
+    from database import Database
+
+    test_db = Database(db_path=tmp_path / "status_ui.db")
+    await test_db.init_db()
+    await test_db.add_or_update_user(telegram_id=555123, username="vipuser", first_name="VIP")
+    await test_db.activate_subscription(telegram_id=555123, plan_tier="max", custom_days=365)
+
+    bot = Bot(token='123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi')
+    state = AsyncMock()
+    message = Message(
+        message_id=10,
+        date=datetime.now(timezone.utc),
+        chat=Chat(id=555123, type='private'),
+        from_user=User(id=555123, first_name='VIP', is_bot=False),
+        text='💎 STATUS',
+    ).as_(bot)
+
+    with patch("handlers.start.db", test_db), patch.object(
+        Message, "answer", new_callable=AsyncMock
+    ) as answer:
+        await handle_home_button(message, state)
+        answer.assert_awaited_once()
+        rendered_text = answer.await_args.kwargs["text"]
+        assert "Active Plan:" in rendered_text
+        assert "MAX VIP" in rendered_text
+
+    await bot.session.close()

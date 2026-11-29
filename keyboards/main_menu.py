@@ -101,6 +101,7 @@ HOME_ACTIONS = {
     "📜 HISTORY": "history",
     "❔ HELP": "help",
     "❤️ DONATE": "donate",
+    "💎 STATUS": "status",
     "🏠 MAIN MENU": "main",
     "⚙️ ADMIN": "admin",
 }
@@ -122,8 +123,8 @@ def get_home_reply_keyboard(is_admin: bool = False):
     return _reply_keyboard([
         ["❤️ DONATE", "🎵 SEARCH SONG"],
         ["▶️ YOUTUBE", "📸 INSTAGRAM", "𝕏 X/Twitter"],
-        ["☰ MORE"],
-    ], "Support us or search a song…")
+        ["💎 STATUS", "☰ MORE"],
+    ], "Support us, check status, or search a song…")
 
 
 def get_more_reply_keyboard(is_admin: bool = False):

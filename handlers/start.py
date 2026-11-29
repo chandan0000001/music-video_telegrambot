@@ -221,7 +221,7 @@ async def cmd_about(message: Message) -> None:
     )
 
 
-@router.message(Command("plan", "vip"))
+@router.message(Command("plan", "vip", "status"))
 @router.callback_query(F.data == "menu:plan")
 async def cmd_or_cb_plan(event: Message | CallbackQuery) -> None:
     """Display user's current plan tier, daily HD quota, and expiry."""
