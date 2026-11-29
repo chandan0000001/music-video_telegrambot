@@ -155,10 +155,91 @@ class LinkSpamGuard:
             return False, ""
 
 
+class PaymentAbuseGuard:
+    """
+    Cross-order anti-fraud and anti-spam guard for UPI QR generation and UTR submissions.
+    Tracks weighted invalid/duplicate/rejected payment attempts and limits admin alert floods.
+    """
+
+    def __init__(
+        self,
+        max_points: int = 6,
+        window_seconds: float = 900.0,
+        ban_seconds: float = 1800.0,
+        alert_cooldown: float = 120.0,
+    ):
+        self.max_points = max_points
+        self.window_seconds = window_seconds
+        self.ban_seconds = ban_seconds
+        self.alert_cooldown = alert_cooldown
+        self._events: Dict[int, deque] = defaultdict(deque)
+        self._payment_bans: Dict[int, float] = {}
+        self._last_admin_alert: Dict[int, float] = {}
+        self._user_locks: Dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+    async def check_payment_allowed(self, user_id: int) -> tuple[bool, str]:
+        """Return (is_blocked, user_message) when user is under a payment cooldown."""
+        if user_id <= 0 or user_id in ADMIN_IDS:
+            return False, ""
+
+        now = time.time()
+        async with self._user_locks[user_id]:
+            ban_until = self._payment_bans.get(user_id, 0.0)
+            if now < ban_until:
+                mins_left = int((ban_until - now) // 60) + 1
+                return True, (
+                    "🚫 **Payment Verification Restricted**\n\n"
+                    "Too many invalid, duplicate, or unverified payment attempts.\n"
+                    f"Please try again in **{mins_left} minute(s)** or contact @coder_chandan."
+                )
+            return False, ""
+
+    async def record_failed_attempt(self, user_id: int, weight: int = 1) -> bool:
+        """Record weighted suspicious payment activity; return True if temporary ban triggers."""
+        if user_id <= 0 or user_id in ADMIN_IDS:
+            return False
+
+        now = time.time()
+        async with self._user_locks[user_id]:
+            events = self._events[user_id]
+            while events and (now - events[0][0]) > self.window_seconds:
+                events.popleft()
+            events.append((now, max(1, int(weight))))
+
+            if sum(w for _, w in events) >= self.max_points:
+                self._payment_bans[user_id] = now + self.ban_seconds
+                events.clear()
+                return True
+            return False
+
+    async def should_send_admin_alert(self, user_id: int) -> bool:
+        """Throttle repeated unverified-payment alerts per user to prevent admin chat spam."""
+        if user_id <= 0:
+            return True
+
+        now = time.time()
+        async with self._user_locks[user_id]:
+            last_sent = self._last_admin_alert.get(user_id, 0.0)
+            if (now - last_sent) < self.alert_cooldown:
+                return False
+            self._last_admin_alert[user_id] = now
+            return True
+
+    async def clear_user(self, user_id: int) -> None:
+        """Reset recorded failure points and cooldowns after a verified payment."""
+        if user_id <= 0:
+            return
+        async with self._user_locks[user_id]:
+            self._events.pop(user_id, None)
+            self._payment_bans.pop(user_id, None)
+            self._last_admin_alert.pop(user_id, None)
+
+
 # Global singletons
 rate_limiter = UserRateLimiter()
 concurrency_manager = ConcurrencyManager()
 link_spam_guard = LinkSpamGuard()
+payment_abuse_guard = PaymentAbuseGuard()
 
 
 class ThrottlingMiddleware(BaseMiddleware):

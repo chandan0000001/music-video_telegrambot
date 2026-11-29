@@ -558,3 +558,66 @@ def test_donation_verified_banner_text():
 
     plan_banner = _verified_banner_text({"order_type": "subscription", "amount_inr": 19.0}, "669916217795")
     assert "Starting fulfillment" in plan_banner
+
+
+@pytest.mark.asyncio
+async def test_payment_pending_orders_cap_and_expiry(tmp_path: Path, monkeypatch):
+    """Per-user pending QR order cap blocks spam and frees up automatically on cancel/expiry."""
+    import handlers.payment as pay_mod
+    from config import MAX_ACTIVE_PENDING_ORDERS
+
+    test_db = Database(tmp_path / "pending_cap.sqlite3")
+    await test_db.init_db()
+    monkeypatch.setattr(pay_mod, "db", test_db)
+    await pay_mod.payment_abuse_guard.clear_user(9090)
+
+    await test_db.add_or_update_user(telegram_id=9090, username="qruser", first_name="QR")
+    created_ids = []
+    for i in range(MAX_ACTIVE_PENDING_ORDERS):
+        oid = await test_db.create_order(telegram_id=9090, order_type="donate", amount_inr=10.0 + i)
+        created_ids.append(oid)
+
+    assert await test_db.count_active_pending_orders(9090) == MAX_ACTIVE_PENDING_ORDERS
+    allowed, msg = await pay_mod._can_start_payment_order(9090)
+    assert allowed is False
+    assert "Pending Order Limit Reached" in msg
+
+    # Cancelling one order frees a slot immediately
+    await test_db.cancel_order(created_ids[0])
+    assert await test_db.count_active_pending_orders(9090) == MAX_ACTIVE_PENDING_ORDERS - 1
+    allowed_after, _ = await pay_mod._can_start_payment_order(9090)
+    assert allowed_after is True
+
+
+@pytest.mark.asyncio
+async def test_payment_abuse_guard_cross_order_ban_and_alert_cooldown():
+    """Repeated fraud/rejected attempts trigger temp payment ban and throttle admin alert spam."""
+    from utils.rate_limiter import PaymentAbuseGuard
+    from config import ADMIN_IDS
+
+    guard = PaymentAbuseGuard(max_points=6, window_seconds=60.0, ban_seconds=300.0, alert_cooldown=60.0)
+    uid = 818181
+
+    # Admin alert anti-flood: 1st allowed, 2nd suppressed inside cooldown
+    assert await guard.should_send_admin_alert(uid) is True
+    assert await guard.should_send_admin_alert(uid) is False
+
+    # Two heavy fraud events (3 points each) trigger temporary payment ban
+    assert await guard.record_failed_attempt(uid, weight=3) is False
+    assert await guard.record_failed_attempt(uid, weight=3) is True
+
+    is_banned, ban_msg = await guard.check_payment_allowed(uid)
+    assert is_banned is True
+    assert "Payment Verification Restricted" in ban_msg
+
+    # Legitimate verification resets history cleanly
+    await guard.clear_user(uid)
+    is_banned_after, _ = await guard.check_payment_allowed(uid)
+    assert is_banned_after is False
+
+    # Admin bypass never gets banned
+    if ADMIN_IDS:
+        admin_uid = next(iter(ADMIN_IDS))
+        assert await guard.record_failed_attempt(admin_uid, weight=10) is False
+        admin_banned, _ = await guard.check_payment_allowed(admin_uid)
+        assert admin_banned is False

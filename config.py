@@ -286,6 +286,7 @@ PAYMENT_EMAIL_SENDERS: tuple[str, ...] = tuple(
     if s.strip()
 )
 MIN_DONATE_AMOUNT: int = max(1, _safe_int(os.getenv("MIN_DONATE_AMOUNT"), 4))
+MAX_ACTIVE_PENDING_ORDERS: int = max(1, _safe_int(os.getenv("MAX_ACTIVE_PENDING_ORDERS"), 3))
 
 # Legacy env compatibility (single-video paywall replaced by light monthly/annual passes)
 PRICE_SINGLE_720P: int = _safe_int(os.getenv("PRICE_SINGLE_720P"), 9)

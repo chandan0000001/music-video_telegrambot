@@ -18,9 +18,11 @@ from config import (
     ORDER_EXPIRY_MINUTES,
     SUPPORTED_VIDEO_RESOLUTIONS,
     MIN_DONATE_AMOUNT,
+    MAX_ACTIVE_PENDING_ORDERS,
 )
 from database import db
 from utils.callback_data import parse_callback
+from utils.rate_limiter import payment_abuse_guard
 from services.payment_service import payment_service
 from services.media_service import media_service
 from keyboards.quality_keyboard import (
@@ -95,6 +97,13 @@ async def cb_select_payment_plan(callback: CallbackQuery) -> None:
                 user_id=user_id,
                 bot=callback.bot
             )
+        return
+
+    can_create, block_reason = await _can_start_payment_order(user_id)
+    if not can_create:
+        await callback.answer("Please finish or cancel your pending order first.", show_alert=True)
+        if callback.message:
+            await callback.message.answer(block_reason, parse_mode="Markdown")
         return
 
     # Answer callback immediately if user passed validation to avoid Telegram spinner hang during QR/metadata setup
@@ -289,6 +298,34 @@ async def cb_cancel_order(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer("Order cancelled.")
 
 
+async def _can_start_payment_order(user_id: int) -> tuple[bool, str]:
+    """Enforce payment anti-abuse cooldowns and per-user active pending order cap."""
+    if user_id <= 0 or user_id in ADMIN_IDS:
+        return True, ""
+
+    is_banned, ban_msg = await payment_abuse_guard.check_payment_allowed(user_id)
+    if is_banned:
+        return False, ban_msg
+
+    open_pending = await db.count_active_pending_orders(user_id)
+    if open_pending >= MAX_ACTIVE_PENDING_ORDERS:
+        return False, (
+            f"⏳ **Pending Order Limit Reached (`{open_pending}/{MAX_ACTIVE_PENDING_ORDERS}`)**\n\n"
+            f"You already have `{open_pending}` active pending payment QR orders.\n"
+            f"Please finish paying an existing order or tap **❌ Cancel Order** on one before creating another."
+        )
+    return True, ""
+
+
+def _is_hard_payment_block(msg: str) -> bool:
+    """Return True when payment check failed due to fraud, attempt limit, or cooldown restriction."""
+    return (
+        "Fraud Alert" in msg
+        or "attempt limit reached" in msg
+        or "Payment Verification Restricted" in msg
+    )
+
+
 def _verified_banner_text(order: dict, utr: str) -> str:
     """Format verified payment confirmation text tailored to donations vs purchases."""
     next_step = (
@@ -342,6 +379,16 @@ async def handle_utr_input(message: Message, state: FSMContext) -> None:
         )
         return
 
+    user = message.from_user
+    user_name = user.username or user.first_name if user else "User"
+    user_id = user.id if user else 0
+
+    is_banned, ban_msg = await payment_abuse_guard.check_payment_allowed(user_id)
+    if is_banned:
+        await state.clear()
+        await message.answer(ban_msg, parse_mode="Markdown")
+        return
+
     checking_msg = await message.answer(
         f"⏳ *Queued UTR* `{text}` *for synchronized payment verification...*",
         parse_mode="Markdown"
@@ -349,10 +396,6 @@ async def handle_utr_input(message: Message, state: FSMContext) -> None:
 
     # Validate order and request payment review
     verified, msg = await payment_service.verify_order_utr(order_id, text)
-
-    user = message.from_user
-    user_name = user.username or user.first_name if user else "User"
-    user_id = user.id if user else 0
 
     if verified:
         await state.clear()
@@ -364,6 +407,12 @@ async def handle_utr_input(message: Message, state: FSMContext) -> None:
         await notify_admin_payment_proof(message.bot, order, text, user_name, user_id, auto_verified=True)
         # Dispatch video fulfillment or subscription activation
         await fulfill_paid_order(message, order)
+    elif _is_hard_payment_block(msg):
+        await state.clear()
+        await checking_msg.edit_text(
+            f"❌ **Payment Verification Blocked**\n\n{msg}",
+            parse_mode="Markdown"
+        )
     else:
         # Payment requires independent administrator verification
         await checking_msg.edit_text(
@@ -374,8 +423,9 @@ async def handle_utr_input(message: Message, state: FSMContext) -> None:
             parse_mode="Markdown"
         )
 
-        # Notify Admin with manual verification guide
-        await alert_admin_unverified_payment(message.bot, order, text, user_name, user_id)
+        # Notify Admin with manual verification guide (cooldown-throttled per user)
+        if await payment_abuse_guard.should_send_admin_alert(user_id):
+            await alert_admin_unverified_payment(message.bot, order, text, user_name, user_id)
 
 
 @router.callback_query(F.data.startswith("recheck_utr:"))
@@ -426,6 +476,17 @@ async def cb_recheck_utr(callback: CallbackQuery, state: FSMContext) -> None:
         await callback.answer("Order expired. Please create a new request.", show_alert=True)
         return
 
+    user = callback.from_user
+    user_name = user.username or user.first_name if user else "User"
+    user_id = user.id if user else 0
+
+    is_banned, ban_msg = await payment_abuse_guard.check_payment_allowed(user_id)
+    if is_banned:
+        await callback.answer("Payment verification temporarily restricted.", show_alert=True)
+        if callback.message:
+            await callback.message.answer(ban_msg, parse_mode="Markdown")
+        return
+
     if callback.message:
         await callback.message.edit_text(
             f"🔄 *Checking approval for UTR* `{utr}`...",
@@ -433,9 +494,6 @@ async def cb_recheck_utr(callback: CallbackQuery, state: FSMContext) -> None:
         )
 
     verified, msg = await payment_service.verify_order_utr(order_id, utr)
-    user = callback.from_user
-    user_name = user.username or user.first_name if user else "User"
-    user_id = user.id if user else 0
 
     if verified:
         await state.clear()
@@ -446,6 +504,14 @@ async def cb_recheck_utr(callback: CallbackQuery, state: FSMContext) -> None:
             )
             await notify_admin_payment_proof(callback.bot, order, utr, user_name, user_id, auto_verified=True)
             await fulfill_paid_order(callback.message, order)
+    elif _is_hard_payment_block(msg):
+        await state.clear()
+        await callback.answer("Verification blocked.", show_alert=True)
+        if callback.message:
+            await callback.message.edit_text(
+                f"❌ **Payment Verification Blocked**\n\n{msg}",
+                parse_mode="Markdown"
+            )
     else:
         await callback.answer("Awaiting administrator approval.", show_alert=True)
         if callback.message:
@@ -537,6 +603,7 @@ async def cb_admin_reject(callback: CallbackQuery) -> None:
     # HIGH-5: Use database.reject_order instead of raw connection
     if order and order.get("status") == "pending":
         await db.reject_order(order_id)
+        await payment_abuse_guard.record_failed_attempt(int(order.get("telegram_id") or 0), weight=3)
 
     if callback.message:
         try:
@@ -769,9 +836,16 @@ async def cb_donate_preset_amount(callback: CallbackQuery, state: FSMContext) ->
         await callback.answer(f"Minimum donation for QR is ₹{min_amt} INR.", show_alert=True)
         return
 
+    user_id = callback.from_user.id if callback.from_user else 0
+    can_create, block_reason = await _can_start_payment_order(user_id)
+    if not can_create:
+        await callback.answer("Please finish or cancel your pending order first.", show_alert=True)
+        if callback.message:
+            await callback.message.answer(block_reason, parse_mode="Markdown")
+        return
+
     await state.clear()
     await callback.answer(f"Generating ₹{amount:.0f} INR QR...")
-    user_id = callback.from_user.id if callback.from_user else 0
     if callback.message:
         try:
             await callback.message.delete()
@@ -823,4 +897,8 @@ async def handle_custom_donate_amount(message: Message, state: FSMContext) -> No
 
     await state.clear()
     user_id = message.from_user.id if message.from_user else 0
+    can_create, block_reason = await _can_start_payment_order(user_id)
+    if not can_create:
+        await message.answer(block_reason, parse_mode="Markdown")
+        return
     await _send_donation_qr(message, user_id, amount, bot=message.bot)

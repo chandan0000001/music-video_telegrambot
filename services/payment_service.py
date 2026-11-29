@@ -17,6 +17,7 @@ from config import (
 )
 from database import db
 from services.gmail_service import gmail_service
+from utils.rate_limiter import payment_abuse_guard
 
 logger = logging.getLogger(__name__)
 
@@ -104,12 +105,20 @@ class PaymentService:
 
         if order["status"] != "pending":
             return False, "This order is no longer pending."
+
+        user_id = int(order.get("telegram_id") or 0)
+        is_blocked, block_msg = await payment_abuse_guard.check_payment_allowed(user_id)
+        if is_blocked:
+            return False, block_msg
+
         if await db.increment_order_attempts(order_id) > 5:
             await db.mark_order_expired(order_id)
+            await payment_abuse_guard.record_failed_attempt(user_id, weight=2)
             return False, "Verification attempt limit reached. Create a new order."
 
         # Pre-check: Has this UTR been used in another order?
         if await db.is_utr_already_used(utr_clean, exclude_order_id=order_id):
+            await payment_abuse_guard.record_failed_attempt(user_id, weight=3)
             return False, "❌ Fraud Alert: This UTR has already been claimed by another transaction."
 
         # Record UTR against order
@@ -124,9 +133,11 @@ class PaymentService:
             # CRIT-2: Atomic claim inside exclusive transaction to prevent double-spending race conditions
             success, paid_order, claim_msg = await db.atomic_claim_and_mark_paid(order_id, utr_clean)
             if success:
+                await payment_abuse_guard.clear_user(user_id)
                 return True, f"✅ Payment of ₹{expected_amount:.2f} successfully verified!"
             return False, claim_msg
 
+        await payment_abuse_guard.record_failed_attempt(user_id, weight=1)
         return False, msg
 
 

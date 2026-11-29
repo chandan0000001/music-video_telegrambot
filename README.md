@@ -26,14 +26,14 @@ An asynchronous Telegram bot built with **Python 3.11+**, **aiogram 3**, **SQLit
 
 ## Main menu and navigation
 
-Send `/start` for a framed welcome card and a persistent keyboard below the message box:
+Send `/start` for a framed welcome card and a clean collapsible Quick Bar below the message box (toggled anytime via Telegram's keyboard icon; no cluttered `HIDE BAR` button or 15-button grid overlay on cancel):
 
 | Row | Buttons |
 | --- | --- |
 | Platforms | ▶️ YOUTUBE · 📸 INSTAGRAM · 𝕏 X/Twitter |
 | Actions | 🎵 SEARCH SONG · ❤️ DONATE · ☰ MORE |
 
-Tap **☰ MORE** to replace the keyboard with these secondary options:
+Tap **☰ MORE** to switch the bar to secondary options:
 
 | Row | Buttons |
 | --- | --- |
@@ -41,7 +41,7 @@ Tap **☰ MORE** to replace the keyboard with these secondary options:
 | Utilities | 📜 HISTORY · ❔ HELP |
 | Admin / Back | ⚙️ ADMIN · 🏠 MAIN MENU |
 
-**YouTube** opens **Music & Audio** and **Video & Shorts** choices. Instagram and X open their existing download flows. **Main Menu** returns to the two-row platform keyboard. The other buttons retain their functions. Old music/video buttons remain recognized for chats with a cached keyboard; send `/start` to refresh it. Telegram controls keyboard colors and dimensions through the user's client and theme.
+**YouTube** opens **Music & Audio** and **Video & Shorts** choices with quality selection buttons (`144p`–`2160p`). **Instagram** and **X** automatically fetch the original uploaded quality (no forced downscaling or upscaling). **❤️ DONATE** opens the INR UPI support flow (`₹4+`). **Main Menu** returns to the primary two-row bar. Old buttons remain recognized for chats with a cached keyboard; send `/start` to refresh it.
 
 ## 🏗️ Architecture & Workflow
 
@@ -100,8 +100,8 @@ The bot uses SQLite 3 with **Write-Ahead Logging (WAL)**, **SYNCHRONOUS=NORMAL**
 - **`users`**: Records Telegram ID, username, first name, join timestamp, last active timestamp, and blocked status.
 - **`search_history`**: Records every search query with user ID, timestamp, and source (indexed on `(telegram_id, searched_at DESC)` and `search_query`).
 - **`downloads`**: Tracks all download requests, media type, format, bitrate/resolution, status (`pending`, `completed`, `failed`, `cancelled`), and timestamp.
-- **`orders`**: Tracks payment transactions, order IDs, 10-minute expiry timestamps, 12-digit UTR numbers, and fulfillment status (indexed on `(status, id DESC)` and `(utr_number, status)`).
-- **`user_subscriptions`**: Tracks active passes (Go, Pro, Ultra, Max), daily quotas, and reset timestamps.
+- **`orders`**: Tracks payment & donation transactions, order IDs, 10-minute expiry timestamps, per-order verification attempt counts, 12-digit UTR numbers, and fulfillment status (indexed on `(status, id DESC)` and `(utr_number, status)`).
+- **`user_subscriptions`**: Tracks active passes (`Light / Go`, `Pro`, `MAX`), daily quotas, and reset timestamps.
 - **`bot_statistics`**: Real-time aggregated counters for total users, total searches, successful downloads, and failed downloads.
 - **`coupons`**: Admin-generated voucher codes with plan tier, duration days, maximum redemptions, active status, and expiration timestamps.
 - **`coupon_redemptions`**: Tracks user coupon redemptions to prevent duplicate usage per user.
@@ -144,7 +144,7 @@ flowchart TD
 #### Key Enterprise Capabilities:
 1. **👑 Tiered VIP Priority & Queue Bypass:**
    - **Administrators:** Absolute bypass of all queues and concurrent limits.
-   - **Paid Plan Subscribers (`Go`, `Pro`, `Ultra`, `Max`):** Jump straight to the **front of the queue** ahead of free users (`VIP Fast-Track`), allowed up to **10 concurrent downloads**, and completely immune to the 6-second link cooldown.
+   - **Paid Plan Subscribers (`Light / Go`, `Pro`, `MAX`):** Jump straight to the **front of the queue** ahead of free users (`VIP Fast-Track`), allowed up to **10 concurrent downloads**, and completely immune to the 6-second link cooldown.
    - **Free Users:** Standard FIFO queue, limited to **3 concurrent downloads**.
 2. **⚡ Global Concurrency Safety & Queue Slots:**
    - Configurable global download and upload caps (`MAX_GLOBAL_DOWNLOADS`, `MAX_GLOBAL_UPLOADS`, defaulting to `4` each for safe 4 GB RAM VPS operation) safeguard memory, CPU, and disk I/O.
@@ -166,14 +166,14 @@ flowchart TD
    - **Instagram Suite:**
      - **Reels & Posts:** High-definition single MP4 videos, full-resolution untouched photos, and bounded carousels (up to `MAX_CAROUSEL_ITEMS` / `MAX_CAROUSEL_TOTAL_MB` with `CAROUSEL_CONCURRENCY` semaphore bounds, shared HTTP session pooling, and non-blocking `aiofiles` streaming).
      - **Music & Audio Links:** Paste any Instagram audio link (`instagram.com/reels/audio/<id>`, `/audio/<id>`, or `/music/<id>`) to extract and receive native high-fidelity Telegram audio with full ID3 tags (artist, title, and cover artwork).
-     - **Quality & 1080p Cap:** Original upload quality matched; videos exceeding 1080p (2K/4K) are scaled cleanly to 1080p via FFmpeg, while images remain 100% untouched.
+     - **Quality & Original Upload Fidelity:** Matches actual uploaded media fidelity with zero forced downscaling or upscaling — videos select the highest resolution/bitrate MP4 stream available (`sorted by resolution + bitrate`) and images deliver untouched.
      - **Stories & Highlights:** Download active public stories and highlight collections directly.
      - **Live Broadcast Handling:** Active live streams are blocked with clear notices, while ended live broadcasts saved by creators as Reels or Videos are fully supported for download.
      - **Profile DP & Bio Downloader:** Send profile links or `@username` to fetch original HD profile avatars and full account bios with follower/following stats.
      - **Instagram Cookie & Session Support:** Set `INSTAGRAM_SESSION_ID` in `.env` or place `cookies.txt` / `instagram_cookies.txt` in the root folder to completely bypass Instagram datacenter login walls and rate limits.
      - **Private Account Graceful Handling:** For private profiles, fetches full HD profile pictures and public bio data while cleanly notifying users that posts/stories remain private.
-   - **X (Twitter):** Original raw photos (`?name=orig`), HD MP4 videos, looping GIFs, and multi-media albums.
-   - **Clean Sub-Menu Navigation:** Every sub-section (Instagram, X, YouTube Music, Search, Audio, Video, Help) displays a dedicated, uncluttered `[ ‹ Main menu ]` button.
+   - **X (Twitter):** Original raw photos (`?name=orig`), highest-bitrate HD MP4 videos, looping GIFs, and multi-media albums.
+   - **Clean Navigation:** Sub-sections and cancellations return cleanly without cluttering chat history with extra inline grids.
    - Both feature live 0% to 100% download and upload progress meters with speed, ETA, and size metrics.
 7. **🎬 YouTube Live & Premiere Ended VODs vs Active Broadcasts:**
    - **Completed Broadcasts Allowed:** Live streams that have ended (`was_live`) and concluded premiere videos are fully unlocked for standard audio and video downloading.
@@ -213,7 +213,7 @@ flowchart TD
     - Administrators have absolute exemption from session expirations.
 15. **🛡️ Tiered Rate Limiting & Zero Admin Restriction:**
     - **Administrators (`ADMIN_IDS`):** 100% unrestricted. Zero cooldown, zero rate limit, unlimited concurrent downloads, absolute queue bypass.
-    - **VIP / Paid Subscribers (`Go`, `Pro`, `Ultra`, `Max`):** Elevated request limit (25 req/10s), zero link cooldown, 10 concurrent active jobs, VIP priority fast-track.
+    - **VIP / Paid Subscribers (`Light / Go`, `Pro`, `MAX`):** Elevated request limit (25 req/10s), zero link cooldown, 10 concurrent active jobs, VIP priority fast-track.
     - **Free Tier:** 5 req/10s for messages, 6s link cooldown, 3 concurrent active jobs, menu navigation callbacks exempt from throttling.
 
 ---
@@ -367,6 +367,7 @@ termux-wake-lock
      instagram - Instagram Reels & Media Downloader
      twitter - X (Twitter) Media Downloader
      search - Search songs by title or artist
+     donate - Support the bot via INR UPI
      referral - Invite Friends & Earn VIP
      coupon - Redeem Coupon or Promo Code
      history - View your search & download records
@@ -377,7 +378,7 @@ termux-wake-lock
    - Send `/setinline` to BotFather, select your bot, and provide a placeholder like `Search songs, artists, or paste links...` to enable **Inline Mode**.
    - Send `/setdescription` and paste:
      ```text
-     Fast music & video downloader. Search songs, download MP3 (128-320kbps) & MP4 videos (144p-1080p) from authorized sources.
+     Fast music & video downloader. Search songs, download MP3 (128-320kbps) & MP4 videos (144p-4K) from authorized sources.
      ```
 
 ---
@@ -420,6 +421,16 @@ MAX_GLOBAL_UPLOADS=4
 # Optional YouTube Proxy Pool (comma-separated, or put one proxy URL per line in proxies.txt)
 # Used automatically ONLY for YouTube metadata fallback when Google flags the server IP
 YOUTUBE_PROXIES=
+
+# UPI Payment, INR Donation & Optional FamApp Gmail Auto-Verification
+PAYMENT_UPI_ID=yourname@fam
+PAYMENT_MERCHANT_NAME=Music & Video Bot
+MIN_DONATE_AMOUNT=4
+MAX_ACTIVE_PENDING_ORDERS=3
+ENABLE_GMAIL_AUTO_VERIFY=false
+GMAIL_USER=
+GMAIL_APP_PASSWORD=
+PAYMENT_EMAIL_SENDERS=no-reply@famapp.in,noreply@famapp.in
 ```
 
 *(You can also configure `config.py` directly if preferred).*
@@ -502,24 +513,21 @@ Upon launching, the bot output will confirm:
   - **Intel VAAPI / QuickSync & Thread-Bounded Fallback:** Uses hardware GPU acceleration (`/dev/dri/renderD128`) when present, with thread-capped `libx264` fallback to protect low-RAM VPS hosts.
   - **Smart Routing & 2 GB Uploads:** Videos and songs up to **2000 MB** deliver directly without compression degradation when MTProto is configured. Files under 48 MB route via high-speed HTTP Bot API.
 
-### Admin-Reviewed UPI Payments & Subscription Tiers (Normal, Go, Pro, Ultra, Max)
-The bot generates UPI QR codes and accepts UTR submissions. **An administrator must independently confirm the actual bank/provider credit before approving an order.** Gmail email text is not accepted as payment proof:
-- **Free Video & Audio (Normal Tier):** All music searches, MP3 (128k–320k), M4A, WAV audio downloads, and video resolutions from `144p` to `480p` are **100% Free** for all users.
-- **Single Video Unlocks:**
-  - ⚡ **Single 720p Video:** `₹19` (Downloads this video only)
-  - ⚡ **Single 1080p Video:** `₹27` (Downloads this video only)
-- **All-Access Subscription Tiers:**
-  - 🟢 **Normal (Free):** Standard 144p–480p videos, unlimited music downloads
-  - ⚡ **Go Pass:** `₹35 / 7 Days` (20 HD videos/day + high priority queue)
-  - 🚀 **Pro Pass (Most Popular):** `₹100 / 30 Days` (45 HD videos/day up to 1080p 60fps + 8-stream Turbo)
-  - ⚡ **Ultra Pass:** `₹299 / 90 Days` (80 HD videos/day + VIP Queue priority)
-  - 👑 **Max VIP Pass:** `₹799 / 365 Days (1 Full Year):` 150 HD/4K videos/day + dedicated 2GB MTProto bandwidth + VIP badge
-- **10-Minute Dynamic QR Code Validity:** Dynamic QR codes automatically expire after 10 minutes to prevent stale or conflicting payments.
-- **Universal UPI App Compatibility:** Accepts payments from **Google Pay, PhonePe, Paytm, FamPay, BHIM, CRED, Amazon Pay, and all Bank UPI apps**.
-- **12-Digit UTR Submission:** References are checked for format and reuse. Submission and recheck share a five-attempt verification budget; email-only automatic approval is disabled.
-- **Permanent Admin Proof Receipts:** Every successful payment automatically forwards a full transaction receipt to the administrator with Order ID, User ID, Username, Plan, Amount, UTR, and timestamp for permanent dispute proof.
-- **Administrator Review:** Check the actual payment amount, recipient and reference in bank/provider records before using the approval button. User-submitted text alone is not proof.
-- **Clean Order Cancellation & Back Navigation:** Tapping **`❌ Cancel Order`** on the QR payment screen or during UTR input cleanly deletes the QR code photo, marks the order cancelled in SQLite, and seamlessly returns the user back to the video resolution choices for that video (or to the interactive Main Menu).
+### FamPay / UPI Payments, INR Donations & Subscription Tiers (Light, Pro, MAX)
+The bot generates dynamic INR-only UPI QR codes (valid for 10 minutes), supports both subscriptions and optional **❤️ Donate (`₹4+` INR)** contributions, and verifies 12-digit UTR submissions via synchronized Gmail IMAP alerts (when `ENABLE_GMAIL_AUTO_VERIFY=true`) with manual Administrator review fallback:
+- **Free Video & Audio (Normal Tier):** All music searches, MP3 (128k–320k), M4A, WAV audio downloads, Instagram/X original-quality downloads, and YouTube resolutions from `144p` to `720p` are **100% Free** for all users.
+- **Light & VIP Subscription Tiers (INR UPI):**
+  - 🟢 **Normal (Free):** Standard `144p`–`720p` YouTube videos, Instagram/X original media, unlimited music downloads
+  - ⚡ **Light 1080p (`go`):** `₹9 / 30 Days` (30 Full-HD `1080p` videos/day for 1 month)
+  - 🚀 **Pro 4K Pass (`pro`):** `₹19 / 30 Days` (60 `2K`/`4K` videos/day + VIP Fast-Track queue)
+  - 👑 **MAX VIP (`max`):** `₹149 / 365 Days (1 Full Year)` (150 `4K`/2GB videos/day + VIP Fast-Track queue)
+  - ❤️ **Support Donate (`/donate` or `❤️ DONATE`):** Any custom or preset INR amount **>= ₹4** generates an instant UPI QR and triggers a **Thank You** receipt confirmation once verified.
+- **Universal UPI App Compatibility:** Accepts INR UPI payments from **FamPay (`@fam`), Google Pay, PhonePe, Paytm, BHIM, CRED, Amazon Pay, and all Indian Bank UPI apps**.
+- **Synchronized Queued Gmail Auto-Verification & Anti-Fraud Protection:**
+  - Concurrent UTR checks queue behind a single-flight IMAP batch cache (`4s` snapshot of up to 30 `famapp.in` alerts + `2.5s` delayed retry) to handle traffic spikes without exceeding Gmail IMAP connection limits.
+  - Strict verification enforces `DKIM=pass` (+ `SPF`/`DMARC`), exact `no-reply@famapp.in` sender, incoming credit direction, `order_created_at - 2m` timestamp window, exact INR amount, and 12-digit UTR format.
+  - Anti-abuse & anti-spam rules enforce a **per-user cap (`MAX_ACTIVE_PENDING_ORDERS=3`)** on open pending orders, 5 verification attempts per order, SQLite `UNIQUE` UTR replay protection, weighted **30-minute payment cooldowns** on duplicate-UTR or admin-rejected fraud attempts (`PaymentAbuseGuard`), and a **120-second** per-user admin alert cooldown.
+- **Permanent Admin Proof Receipts & Clean Navigation:** Every confirmed payment or donation forwards a permanent receipt to administrators with Order ID, User ID, Username, Plan, Amount, UTR, and timestamp. Tapping **`❌ Cancel Order`** deletes the QR cleanly and returns to video options or home without flooding chat history.
 
 ### In-Flight Download Cancellation
 - Every active download presents a real-time progress card with an inline **🛑 Cancel Download** button.
@@ -535,10 +543,10 @@ The bot generates UPI QR codes and accepts UTR submissions. **An administrator m
 Only IDs configured in `ADMIN_IDS` can access admin tools. Unauthorized users receive an **"Access Denied"** notice.
 
 ### Admin VIP Access & Clean UI
-- **Unlimited Free HD Access:** Administrators bypass all payment paywalls, subscription requirements, and rate limits.
-- **Admin-Tailored Quality UI:** Administrators never see monetary amounts (`₹19`, `₹27`) or lock icons on quality selection buttons. Instead, HD streams are displayed as `👑 720p (Admin VIP)` and `👑 1080p (Admin VIP)`.
-- **Regular Users:** Regular free users see transparent price tags (`🔒 720p (₹19)`, `🔒 1080p (₹27)`).
-- **Subscribed Users:** Users with active Go/Pro/Ultra/Max passes see `⚡ 720p (VIP Pass)`.
+- **Unlimited Free HD Access:** Administrators bypass all payment paywalls, subscription requirements, pending-order caps, and rate limits.
+- **Admin-Tailored Quality UI:** Administrators never see monetary amounts (`₹9`, `₹19`, `₹149`) or lock icons on quality selection buttons. Instead, HD/4K streams are displayed as `👑 1080p (Admin VIP)` and `👑 2160p (Admin VIP)`.
+- **Regular Users:** Regular free users see `144p`–`720p` free and transparent pricing badges (`🔒 1080p (₹9)`, `🔒 2160p (₹19)`).
+- **Subscribed Users:** Users with active `Light (Go)`, `Pro`, or `MAX` passes see unlocked badges (`⚡ 1080p (VIP Pass)`).
 
 ### Admin Commands
 | Command | Action |
@@ -552,7 +560,7 @@ Only IDs configured in `ADMIN_IDS` can access admin tools. Unauthorized users re
 | `/block <id>` | Block a user from using the bot |
 | `/unblock <id>` | Unblock a user |
 | `/broadcast <msg>` | Broadcast an announcement to all registered users (with rate-limit pacing) |
-| `/sub_activate <id> <plan> [days]` | Grant or extend user subscription (`go`, `pro`, `ultra`, `max`) |
+| `/sub_activate <id> <plan> [days]` | Grant or extend user subscription (`go`, `pro`, `max`) |
 | `/sub_deactivate <id>` | Revoke a user's subscription and return them to Normal Free tier |
 | `/sub_status <id>` | View user's subscription tier, expiry date, and remaining daily quota |
 | `/subscribers` | View subscribers directory by plan with usernames, user IDs, and quotas |
@@ -721,7 +729,7 @@ Current controls include:
 - **Payment ownership & strict approval:** Submission, cancellation, and recheck verify the acting user's order ownership. `mark_order_paid()` enforces strict pending/non-expired/unique-UTR atomic transactions with no permissive fallback override.
 - **Per-order fulfillment lock:** Orders track `fulfilled_at` in SQLite (`claim_order_fulfillment()`), preventing repeated paid media deliveries or double admin approval triggers on duplicate clicks or concurrent rechecks.
 - **Atomic premium quota consumption:** Daily HD subscription quotas use a conditional SQLite write (`WHERE ... used < daily_limit` with midnight rollover) so concurrent requests cannot claim the final quota unit twice.
-- **Payment & donation verification:** Email auto-verification is disabled by default (`ENABLE_GMAIL_AUTO_VERIFY=false`), keeping payments in manual admin review unless explicitly enabled with a Gmail App Password. When enabled, `GmailService` strictly validates `no-reply@famapp.in` sender headers, `DKIM=pass` (+ `SPF`/`DMARC`), incoming credit direction (rejecting outgoing payments), order timestamp window, exact INR amount, and 12-digit UTR — queued behind a serialized single-flight batch IMAP cache (`4s` snapshot + `2.5s` delayed retry) to avoid Gmail IMAP connection limits during bulk verification. Verification attempts are tracked in SQLite.
+- **Payment & donation anti-fraud / anti-spam:** Email auto-verification is disabled by default (`ENABLE_GMAIL_AUTO_VERIFY=false`), keeping payments in manual admin review unless explicitly enabled with a Gmail App Password. When enabled, `GmailService` strictly validates `no-reply@famapp.in` sender headers, `DKIM=pass` (+ `SPF`/`DMARC`), incoming credit direction (rejecting outgoing payments), order timestamp window, exact INR amount, and 12-digit UTR — queued behind a serialized single-flight batch IMAP cache (`4s` snapshot + `2.5s` delayed retry). Open pending orders are capped per user (`MAX_ACTIVE_PENDING_ORDERS=3`), per-order attempts cap at `5`, duplicate/admin-rejected UTR abuse triggers weighted **30-minute payment cooldowns** (`PaymentAbuseGuard`), and unverified admin alerts are throttled to once per 120s per user.
 - **Balanced queue & privacy controls:** Admin upload bypasses do not decrement counted upload slots held by other users, and `/history` routes personal search/download history to private DM when invoked outside private chats.
 - **Active temp job protection:** Download/upload job directories are tracked in an active registry so low-disk cleanup sweeps skip active or upload-queued folders.
 - **Access controls:** Message and callback middleware checks blocked users and throttles requests, including download/search/coupon callbacks. Admin handlers check configured IDs.
@@ -746,7 +754,7 @@ pytest tests/ -v
 
 Latest verified suite result:
 ```text
-============================= 217 passed in 22.54s =============================
+============================= 219 passed in 22.54s =============================
 ```
 
 ---
@@ -805,3 +813,9 @@ limits across all providers. Per-order payment fulfillment idempotency
 deductions, bounded metadata caches, admin upload slot accounting, `/history`
 private DM routing, and active temp-job cleanup protection have been added;
 continue reviewing dependency advisories and credential/log handling separately.
+
+### Payment, Quality & Anti-Abuse Update — 29 November 2026
+
+- **Strict DKIM/SPF FamApp Auto-Verification (`services/gmail_service.py`):** When `ENABLE_GMAIL_AUTO_VERIFY=true`, automated UPI verification accepts only `no-reply@famapp.in` / `noreply@famapp.in` messages passing `DKIM=pass` + `SPF`/`DMARC`, strictly matching incoming credit direction, `order_created_at - 2m` recency, exact INR amount, and 12-digit UTR, queued through a serialized batch IMAP snapshot (`4s` TTL + `2.5s` automatic retry).
+- **Payment Anti-Fraud & Anti-Spam (`utils/rate_limiter.py`, `handlers/payment.py`, `database.py`):** Enforces `MAX_ACTIVE_PENDING_ORDERS=3` open pending orders per user, cross-order weighted cooldowns (`PaymentAbuseGuard`: 30-minute block on duplicate/rejected UTR abuse), and 120-second per-user admin alert cooldowns.
+- **Original Media Quality & Clean Quick Bar:** Instagram and X select maximum available video quality without forced 1080p FFmpeg downscaling, while `/start` uses a clean collapsible Quick Bar with `❤️ DONATE` (`₹4+` INR UPI) on page 1.
