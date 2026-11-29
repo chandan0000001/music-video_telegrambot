@@ -20,6 +20,7 @@ async def handle_home_button(message: Message, state: FSMContext) -> None:
     from handlers.referral import cmd_referral
     from handlers.coupons import cmd_redeem_coupon
     from handlers.history import cmd_history
+    from handlers.payment import cmd_donate
     from handlers.admin import cmd_admin
     from utils.selection_session import selection_session_manager
 
@@ -32,7 +33,7 @@ async def handle_home_button(message: Message, state: FSMContext) -> None:
     state_handlers = {
         "start": cmd_start, "search": cmd_search, "ytmusic": cmd_ytmusic,
         "instagram": cmd_instagram, "twitter": cmd_twitter,
-        "coupon": cmd_redeem_coupon, "admin": cmd_admin,
+        "coupon": cmd_redeem_coupon, "donate": cmd_donate, "admin": cmd_admin,
     }
     plain_handlers = {"referral": cmd_referral, "history": cmd_history, "help": cmd_help, "hide": cmd_hide}
     if action == "more":

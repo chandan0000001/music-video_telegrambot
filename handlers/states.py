@@ -13,6 +13,7 @@ class UserStates(StatesGroup):
     waiting_for_instagram = State()
     waiting_for_utr = State()
     waiting_for_coupon = State()
+    waiting_for_donate_amount = State()
 
 
 class AdminStates(StatesGroup):

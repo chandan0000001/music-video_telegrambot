@@ -146,16 +146,17 @@ async def test_ytmusic_command_prompts_hub():
 
 
 def test_video_quality_keyboard_badges():
-    """Verify video keyboard marks 144p-720p Free and 1080p+ with premium price."""
+    """Verify video keyboard marks 144p-720p Free, 1080p ₹9/mo, 2K/4K ₹19/mo, and respects tier unlock."""
     from keyboards.quality_keyboard import get_video_quality_keyboard, get_paywall_keyboard
-    kb = get_video_quality_keyboard("test_vid", ["144p", "360p", "480p", "720p", "1080p"])
-    
+    kb = get_video_quality_keyboard("test_vid", ["144p", "360p", "480p", "720p", "1080p", "2160p"])
+
     button_texts = [btn.text for row in kb.inline_keyboard for btn in row]
     assert any("144p (Free)" in t for t in button_texts)
     assert any("360p (Free)" in t for t in button_texts)
     assert any("480p (Free)" in t for t in button_texts)
     assert any("720p (Free)" in t for t in button_texts)
-    assert any("1080p (₹27)" in t for t in button_texts)
+    assert any("1080p (₹9/mo)" in t for t in button_texts)
+    assert any("2160p (₹19/mo)" in t for t in button_texts)
 
     # Admin view: NO money amounts or prices shown!
     admin_kb = get_video_quality_keyboard("test_vid", ["144p", "360p", "480p", "720p", "1080p"], is_admin=True)
@@ -163,19 +164,34 @@ def test_video_quality_keyboard_badges():
     assert not any("₹" in t for t in admin_btn_texts), "Admin buttons must never show monetary amounts!"
     assert any("Admin VIP" in t for t in admin_btn_texts), "Admin buttons must show VIP badge!"
 
-    # Active subscriber view: VIP Pass shown, no lock price
-    sub_kb = get_video_quality_keyboard("test_vid", ["144p", "360p", "480p", "720p", "1080p"], has_active_sub=True)
-    sub_btn_texts = [btn.text for row in sub_kb.inline_keyboard for btn in row]
-    assert not any("₹" in t for t in sub_btn_texts), "Subscriber buttons must not show price tags!"
-    assert any("VIP Pass" in t for t in sub_btn_texts)
+    # Light Pass (go) unlocks 1080p cleanly while keeping 4K gated at ₹19/mo
+    light_kb = get_video_quality_keyboard(
+        "test_vid", ["720p", "1080p", "2160p"], has_active_sub=True, plan_tier="go"
+    )
+    light_texts = [btn.text for row in light_kb.inline_keyboard for btn in row]
+    assert any("1080p (VIP Pass)" in t for t in light_texts)
+    assert any("2160p (₹19/mo)" in t for t in light_texts)
+
+    # Pro / Max subscriber unlocks both 1080p and 2160p
+    pro_kb = get_video_quality_keyboard(
+        "test_vid", ["720p", "1080p", "2160p"], has_active_sub=True, plan_tier="max"
+    )
+    pro_texts = [btn.text for row in pro_kb.inline_keyboard for btn in row]
+    assert not any("₹" in t for t in pro_texts), "4K Subscriber buttons must not show price tags!"
+    assert any("2160p (VIP Pass)" in t for t in pro_texts)
 
     pay_kb = get_paywall_keyboard("test_vid", "1080p")
     pay_callbacks = [btn.callback_data for row in pay_kb.inline_keyboard for btn in row if btn.callback_data]
-    assert any("pay:single:test_vid:1080p" in c for c in pay_callbacks)
     assert any("pay:go:test_vid:1080p" in c for c in pay_callbacks)
     assert any("pay:pro:test_vid:1080p" in c for c in pay_callbacks)
-    assert any("pay:ultra:test_vid:1080p" in c for c in pay_callbacks)
     assert any("pay:max:test_vid:1080p" in c for c in pay_callbacks)
+    assert not any("pay:single:" in c for c in pay_callbacks)
+
+    pay_4k_kb = get_paywall_keyboard("test_vid", "2160p")
+    pay_4k_callbacks = [btn.callback_data for row in pay_4k_kb.inline_keyboard for btn in row if btn.callback_data]
+    assert not any("pay:go:" in c for c in pay_4k_callbacks)
+    assert any("pay:pro:test_vid:2160p" in c for c in pay_4k_callbacks)
+    assert any("pay:max:test_vid:2160p" in c for c in pay_4k_callbacks)
 
 
 def test_payment_pricing_and_qr_generation():
@@ -183,15 +199,17 @@ def test_payment_pricing_and_qr_generation():
     from services.payment_service import payment_service
     from config import PAYMENT_UPI_ID
 
-    assert payment_service.get_price("single", "720p") == 19.0
-    assert payment_service.get_price("single", "1080p") == 27.0
-    assert payment_service.get_price("sub_weekly") == 35.0
-    assert payment_service.get_price("sub_monthly") == 100.0
+    assert payment_service.get_price("single", "720p") == 0.0
+    assert payment_service.get_price("single", "1080p") == 9.0
+    assert payment_service.get_price("single", "2160p") == 19.0
+    assert payment_service.get_price("sub_go") == 9.0
+    assert payment_service.get_price("sub_pro") == 19.0
+    assert payment_service.get_price("sub_max") == 149.0
 
-    qr_bytes, upi_uri = payment_service.generate_qr_bytes(19.0, "ORD_TEST_123")
+    qr_bytes, upi_uri = payment_service.generate_qr_bytes(9.0, "ORD_TEST_123")
     assert len(qr_bytes) > 200
     assert PAYMENT_UPI_ID in upi_uri
-    assert "19.00" in upi_uri
+    assert "9.00" in upi_uri
 
 
 @pytest.mark.asyncio
@@ -234,27 +252,25 @@ async def test_database_orders_and_subscriptions():
     sub = await db.get_user_subscription(test_user)
     assert sub["is_active"] is True
     assert sub["plan_tier"] == "weekly"
-    assert sub["today_remaining"] == 20
+    assert sub["today_remaining"] == 30
 
     # Use 1 quota
     await db.use_subscription_video_quota(test_user)
     sub_after = await db.get_user_subscription(test_user)
-    assert sub_after["today_remaining"] == 19
+    assert sub_after["today_remaining"] == 29
 
 
 def test_subscription_tier_plans_config():
-    """Verify Go, Pro, Ultra, Max plan configurations and pricing."""
+    """Verify Light (go), Pro 4K, and Max VIP Annual plan configurations and pricing."""
     from config import SUBSCRIPTION_PLANS
     assert "normal" in SUBSCRIPTION_PLANS
     assert "go" in SUBSCRIPTION_PLANS
     assert "pro" in SUBSCRIPTION_PLANS
-    assert "ultra" in SUBSCRIPTION_PLANS
     assert "max" in SUBSCRIPTION_PLANS
 
-    assert SUBSCRIPTION_PLANS["go"]["price"] == 35
-    assert SUBSCRIPTION_PLANS["pro"]["price"] == 100
-    assert SUBSCRIPTION_PLANS["ultra"]["price"] == 299
-    assert SUBSCRIPTION_PLANS["max"]["price"] == 799
+    assert SUBSCRIPTION_PLANS["go"]["price"] == 9
+    assert SUBSCRIPTION_PLANS["pro"]["price"] == 19
+    assert SUBSCRIPTION_PLANS["max"]["price"] == 149
 
 
 @pytest.mark.asyncio
@@ -280,7 +296,7 @@ async def test_admin_subscription_activate_and_revoke():
     # Activate Pro plan
     res = await db.activate_subscription(target_user, "pro", custom_days=30)
     assert res["plan_tier"] == "pro"
-    assert res["daily_video_limit"] == 45
+    assert res["daily_video_limit"] == 60
 
     sub = await db.get_user_subscription(target_user)
     assert sub["is_active"] is True
@@ -356,28 +372,26 @@ def test_get_utr_check_again_keyboard_has_reenter_button():
 
 @pytest.mark.asyncio
 async def test_all_subscription_prices_and_test_user_flow():
-    """Verify all pricing tiers (720p=19, 1080p=27, Go=35, Pro=100, Ultra=299, Max=799) and test user lifecycle."""
+    """Verify all pricing tiers (Light=9, Pro 4K=19, Max=149) and test user lifecycle."""
     from database import db
     from services.payment_service import payment_service
-    from config import PRICE_SINGLE_720P, PRICE_SINGLE_1080P, SUBSCRIPTION_PLANS
+    from config import SUBSCRIPTION_PLANS
     import uuid
 
     # 1. Price Verification
-    assert PRICE_SINGLE_720P == 19
-    assert PRICE_SINGLE_1080P == 27
-    assert payment_service.get_price("single", "720p") == 19.0
-    assert payment_service.get_price("single", "1080p") == 27.0
+    assert payment_service.get_price("single", "720p") == 0.0
+    assert payment_service.get_price("single", "1080p") == 9.0
+    assert payment_service.get_price("single", "2160p") == 19.0
 
     assert SUBSCRIPTION_PLANS["normal"]["price"] == 0
-    assert SUBSCRIPTION_PLANS["go"]["price"] == 35
-    assert SUBSCRIPTION_PLANS["pro"]["price"] == 100
-    assert SUBSCRIPTION_PLANS["ultra"]["price"] == 299
-    assert SUBSCRIPTION_PLANS["max"]["price"] == 799
+    assert SUBSCRIPTION_PLANS["go"]["price"] == 9
+    assert SUBSCRIPTION_PLANS["pro"]["price"] == 19
+    assert SUBSCRIPTION_PLANS["max"]["price"] == 149
 
-    assert payment_service.get_price("sub_go") == 35.0
-    assert payment_service.get_price("sub_pro") == 100.0
-    assert payment_service.get_price("sub_ultra") == 299.0
-    assert payment_service.get_price("sub_max") == 799.0
+    assert payment_service.get_price("sub_go") == 9.0
+    assert payment_service.get_price("sub_light") == 9.0
+    assert payment_service.get_price("sub_pro") == 19.0
+    assert payment_service.get_price("sub_max") == 149.0
 
     # 2. Test User Lifecycle
     test_user_id = 888777666
@@ -388,44 +402,34 @@ async def test_all_subscription_prices_and_test_user_flow():
     sub = await db.get_user_subscription(test_user_id)
     assert sub is None or not sub.get("is_active")
 
-    # Test Go Tier (Weekly: 35 INR, 7 days, 20 HD/day)
+    # Test Light Tier (go key: 9 INR, 30 days, 30 HD/day)
     res_go = await db.activate_subscription(test_user_id, "go")
     assert res_go["plan_tier"] == "go"
-    assert res_go["daily_video_limit"] == 20
-    assert res_go["days"] == 7
+    assert res_go["daily_video_limit"] == 30
+    assert res_go["days"] == 30
     sub_go = await db.get_user_subscription(test_user_id)
     assert sub_go["is_active"] is True
     assert sub_go["plan_tier"] == "go"
-    assert sub_go["daily_limit"] == 20
-    assert sub_go["today_remaining"] == 20
+    assert sub_go["daily_limit"] == 30
+    assert sub_go["today_remaining"] == 30
 
     # Quota consumption test
     await db.use_subscription_video_quota(test_user_id)
     sub_go_after = await db.get_user_subscription(test_user_id)
     assert sub_go_after["today_used"] == 1
-    assert sub_go_after["today_remaining"] == 19
+    assert sub_go_after["today_remaining"] == 29
 
-    # Test Pro Tier (Monthly: 100 INR, 30 days, 45 HD/day)
+    # Test Pro 4K Tier (19 INR, 30 days, 60 HD/4K/day)
     res_pro = await db.activate_subscription(test_user_id, "pro")
     assert res_pro["plan_tier"] == "pro"
-    assert res_pro["daily_video_limit"] == 45
+    assert res_pro["daily_video_limit"] == 60
     assert res_pro["days"] == 30
     sub_pro = await db.get_user_subscription(test_user_id)
     assert sub_pro["is_active"] is True
     assert sub_pro["plan_tier"] == "pro"
-    assert sub_pro["daily_limit"] == 45
+    assert sub_pro["daily_limit"] == 60
 
-    # Test Ultra Tier (Quarterly: 299 INR, 90 days, 80 HD/day)
-    res_ultra = await db.activate_subscription(test_user_id, "ultra")
-    assert res_ultra["plan_tier"] == "ultra"
-    assert res_ultra["daily_video_limit"] == 80
-    assert res_ultra["days"] == 90
-    sub_ultra = await db.get_user_subscription(test_user_id)
-    assert sub_ultra["is_active"] is True
-    assert sub_ultra["plan_tier"] == "ultra"
-    assert sub_ultra["daily_limit"] == 80
-
-    # Test Max VIP Tier (Annual: 799 INR, 365 days, 150 HD/day)
+    # Test Max VIP Tier (Annual: 149 INR, 365 days, 150 HD/4K/day)
     res_max = await db.activate_subscription(test_user_id, "max")
     assert res_max["plan_tier"] == "max"
     assert res_max["daily_video_limit"] == 150
@@ -439,7 +443,7 @@ async def test_all_subscription_prices_and_test_user_flow():
     order_id = await db.create_order(
         telegram_id=test_user_id,
         order_type="sub_pro",
-        amount_inr=100.0
+        amount_inr=19.0
     )
     test_utr = f"11{uuid.uuid4().int % 10000000000:010d}"
     paid_order = await db.mark_order_paid(order_id, test_utr)

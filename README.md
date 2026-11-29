@@ -38,9 +38,9 @@ Tap **☰ MORE** to replace the keyboard with these secondary options:
 | Row | Buttons |
 | --- | --- |
 | Rewards | 🎁 INVITE & EARN · 🎟 REDEEM COUPON |
-| Utilities | 📜 HISTORY · ❔ HELP |
+| Utilities | 📜 HISTORY · ❤️ DONATE · ❔ HELP |
 | Admin only | ⚙️ ADMIN |
-| Back | 🏠 MAIN MENU |
+| Back & Hide | 🏠 MAIN MENU · 🙈 HIDE BAR |
 
 **YouTube** opens **Music & Audio** and **Video & Shorts** choices. Instagram and X open their existing download flows. **Main Menu** returns to the two-row platform keyboard. The other buttons retain their functions. Old music/video buttons remain recognized for chats with a cached keyboard; send `/start` to refresh it. Telegram controls keyboard colors and dimensions through the user's client and theme.
 
@@ -110,16 +110,15 @@ The bot uses SQLite 3 with **Write-Ahead Logging (WAL)**, **SYNCHRONOUS=NORMAL**
 - **`referral_rewards`**: Records milestone VIP access grants (+7 days VIP for every 3 friends invited).
 - **`fsm_states`**: Persists active aiogram FSM flows (e.g., pending 12-digit UTR input, coupon redemption, admin broadcasts) cleanly across bot restarts via `SQLiteStorage`.
 
-### 4. Subscription & Pricing Matrix
+### 4. Subscription, Pricing & Support Donate Matrix
 
 | Tier | Price (INR) | Validity | Daily Quota | Features & Perks |
 | :--- | :--- | :--- | :--- | :--- |
-| **Normal (Free)** | **₹0** | Lifetime | Unlimited | Standard `144p`–`720p` MP4 & all music formats (`128k`–`320k`) |
-| **Single 1080p HD** | **₹27** | 1 Video | 1 Video | Direct 1080p Full HD video unlock |
-| **⚡ Go Pass** | **₹35** | 7 Days | 20 Videos/day | High priority HD queue + 10 Concurrent Downloads |
-| **🚀 Pro Pass** | **₹100** | 30 Days | 45 Videos/day | Full HD 60fps + VIP Fast-Track Queue Priority |
-| **⚡ Ultra Pass** | **₹299** | 90 Days | 80 Videos/day | 2K video support + Anti-Spam Immunity |
-| **👑 Max VIP** | **₹799** | 365 Days | 150 Videos/day | 4K video support + 2GB Bandwidth + Absolute VIP Fast-Track |
+| **Normal (Free)** | **₹0** | Lifetime | Unlimited | `144p`–`720p` MP4, Instagram, X & all music (`128k`–`320k`) |
+| **⚡ Light 1080p** | **₹9** | 30 Days | 30 Videos/day | Full HD (`1080p`) YouTube unlocks for 1 month |
+| **🚀 Pro 4K Pass** | **₹19** | 30 Days | 60 Videos/day | Above-1080p (`2K 1440p` & `4K 2160p`) + VIP Queue Priority |
+| **👑 MAX VIP** | **₹149** | 365 Days | 150 Videos/day | All 4K/2GB downloads + Absolute VIP Fast-Track for 1 year |
+| **❤️ Donate (INR UPI)** | **₹4+** | One-Time | — | Direct INR UPI QR support (`/donate`, minimum ₹4 to generate QR) |
 
 ---
 
@@ -748,7 +747,7 @@ pytest tests/ -v
 
 Latest verified suite result:
 ```text
-============================= 210 passed in 23.53s =============================
+============================= 213 passed in 22.39s =============================
 ```
 
 ---

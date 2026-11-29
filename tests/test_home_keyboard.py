@@ -43,7 +43,7 @@ async def test_reply_button_routes_command_without_label_as_query(label, target,
 async def test_more_and_main_menu_replace_keyboard_and_clear_input_state():
     bot = Bot(token='123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi')
     state = AsyncMock()
-    for label, expected_rows in [('☰ MORE', [2, 2, 2]), ('🏠 MAIN MENU', [3, 2])]:
+    for label, expected_rows in [('☰ MORE', [2, 2, 1, 2]), ('🏠 MAIN MENU', [3, 2])]:
         message = Message(message_id=1, date=datetime.now(timezone.utc),
                           chat=Chat(id=123, type='private'),
                           from_user=User(id=123, first_name='Test', is_bot=False),
@@ -54,6 +54,8 @@ async def test_more_and_main_menu_replace_keyboard_and_clear_input_state():
             keyboard = answer.call_args.kwargs['reply_markup']
             assert [len(row) for row in keyboard.keyboard] == expected_rows
             if label == '☰ MORE':
+                labels = [b.text for row in keyboard.keyboard for b in row]
+                assert '❤️ DONATE' in labels
                 assert keyboard.keyboard[-1][0].text == '🏠 MAIN MENU'
                 assert keyboard.keyboard[-1][1].text == '🙈 HIDE BAR'
             else:

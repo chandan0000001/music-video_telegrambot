@@ -279,11 +279,14 @@ PAYMENT_UPI_ID: str = os.getenv("PAYMENT_UPI_ID", "")
 PAYMENT_MERCHANT_NAME: str = os.getenv("PAYMENT_MERCHANT_NAME", "Music & Video Bot")
 GMAIL_USER: str = os.getenv("GMAIL_USER", "")
 GMAIL_APP_PASSWORD: str = os.getenv("GMAIL_APP_PASSWORD", "").replace(" ", "")
+MIN_DONATE_AMOUNT: int = max(1, _safe_int(os.getenv("MIN_DONATE_AMOUNT"), 4))
 
-PRICE_SINGLE_720P: int = _safe_int(os.getenv("PRICE_SINGLE_720P"), 19)
-PRICE_SINGLE_1080P: int = _safe_int(os.getenv("PRICE_SINGLE_1080P"), 27)
+# Legacy env compatibility (single-video paywall replaced by light monthly/annual passes)
+PRICE_SINGLE_720P: int = _safe_int(os.getenv("PRICE_SINGLE_720P"), 9)
+PRICE_SINGLE_1080P: int = _safe_int(os.getenv("PRICE_SINGLE_1080P"), 9)
 
-# Subscription Plans (Normal, Go, Pro, Ultra, Max)
+# Subscription Plans (Normal Free, Light 1080p, Pro 4K, MAX VIP Annual)
+# Internal keys ('go', 'pro', 'max') preserve existing SQLite CHECK constraints safely.
 SUBSCRIPTION_PLANS = {
     "normal": {
         "name": "Normal",
@@ -291,41 +294,48 @@ SUBSCRIPTION_PLANS = {
         "price": 0,
         "days": 0,
         "daily_limit": _safe_int(os.getenv("LIMIT_TIER_NORMAL_DAILY"), 0),
-        "description": os.getenv("DESC_TIER_NORMAL", "Standard 144p-480p videos & unlimited music")
+        "description": os.getenv("DESC_TIER_NORMAL", "Free 144p-720p videos, IG/X & unlimited music")
     },
     "go": {
-        "name": "Go",
-        "badge": "⚡ Go Pass",
-        "price": _safe_int(os.getenv("PRICE_TIER_GO"), 35),
-        "days": _safe_int(os.getenv("DAYS_TIER_GO"), 7),
-        "daily_limit": _safe_int(os.getenv("LIMIT_TIER_GO_DAILY"), 20),
-        "description": os.getenv("DESC_TIER_GO", "20 HD Videos/day (720p/1080p) + High Priority")
+        "name": "Light 1080p",
+        "badge": "⚡ Light 1080p",
+        "price": _safe_int(os.getenv("PRICE_TIER_GO"), 9),
+        "days": _safe_int(os.getenv("DAYS_TIER_GO"), 30),
+        "daily_limit": _safe_int(os.getenv("LIMIT_TIER_GO_DAILY"), 30),
+        "description": os.getenv("DESC_TIER_GO", "30 Videos/day (1080p Full HD) • 30 Days")
     },
     "pro": {
-        "name": "Pro",
-        "badge": "🚀 Pro Pass",
-        "price": _safe_int(os.getenv("PRICE_TIER_PRO"), 100),
+        "name": "Pro 4K",
+        "badge": "🚀 Pro 4K Pass",
+        "price": _safe_int(os.getenv("PRICE_TIER_PRO"), 19),
         "days": _safe_int(os.getenv("DAYS_TIER_PRO"), 30),
-        "daily_limit": _safe_int(os.getenv("LIMIT_TIER_PRO_DAILY"), 45),
-        "description": os.getenv("DESC_TIER_PRO", "45 HD Videos/day (1080p 60fps) + 8-stream Turbo")
+        "daily_limit": _safe_int(os.getenv("LIMIT_TIER_PRO_DAILY"), 60),
+        "description": os.getenv("DESC_TIER_PRO", "60 Videos/day (2K & 4K UHD) + VIP Queue • 30 Days")
     },
     "ultra": {
         "name": "Ultra",
-        "badge": "⚡ Ultra Pass",
-        "price": _safe_int(os.getenv("PRICE_TIER_ULTRA"), 299),
-        "days": _safe_int(os.getenv("DAYS_TIER_ULTRA"), 90),
-        "daily_limit": _safe_int(os.getenv("LIMIT_TIER_ULTRA_DAILY"), 80),
-        "description": os.getenv("DESC_TIER_ULTRA", "80 HD/2K Videos/day + VIP Queue Priority")
+        "badge": "🚀 Pro 4K Pass",
+        "price": _safe_int(os.getenv("PRICE_TIER_ULTRA"), 19),
+        "days": _safe_int(os.getenv("DAYS_TIER_ULTRA"), 30),
+        "daily_limit": _safe_int(os.getenv("LIMIT_TIER_ULTRA_DAILY"), 60),
+        "description": os.getenv("DESC_TIER_ULTRA", "60 Videos/day (2K & 4K UHD) • 30 Days")
     },
     "max": {
         "name": "MAX VIP",
-        "badge": "👑 MAX VIP",
-        "price": _safe_int(os.getenv("PRICE_TIER_MAX"), 799),
+        "badge": "👑 MAX VIP (1 Year)",
+        "price": _safe_int(os.getenv("PRICE_TIER_MAX"), 149),
         "days": _safe_int(os.getenv("DAYS_TIER_MAX"), 365),
         "daily_limit": _safe_int(os.getenv("LIMIT_TIER_MAX_DAILY"), 150),
-        "description": os.getenv("DESC_TIER_MAX", "150 HD/4K Videos/day + 2GB Bandwidth + VIP Badge")
+        "description": os.getenv("DESC_TIER_MAX", "150 Videos/day (All 4K/2GB) + VIP Fast-Track • 1 Year")
     }
 }
+
+FOURK_CAPABLE_PLANS = frozenset({"pro", "ultra", "max", "monthly"})
+
+
+def is_4k_capable_plan(plan_tier: Optional[str]) -> bool:
+    """Return True when the subscription tier unlocks above-1080p (1440p / 2160p) downloads."""
+    return bool(plan_tier and str(plan_tier).strip().lower() in FOURK_CAPABLE_PLANS)
 
 ORDER_EXPIRY_MINUTES: int = _safe_int(os.getenv("ORDER_EXPIRY_MINUTES"), 10)
 

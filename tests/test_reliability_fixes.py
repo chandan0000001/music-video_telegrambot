@@ -125,10 +125,10 @@ async def test_concurrent_last_quota_unit_only_claimed_once(tmp_path):
     await test_db.add_or_update_user(303, "subuser", "Sub")
     await test_db.activate_subscription(303, "go", custom_days=7)  # 20/day
 
-    # Burn 19 units leaving exactly 1 remaining
+    # Burn daily_video_limit - 1 units leaving exactly 1 remaining
     async with test_db._get_connection() as conn:
         await conn.execute(
-            "UPDATE user_subscriptions SET today_video_used = 19 WHERE telegram_id = 303"
+            "UPDATE user_subscriptions SET today_video_used = daily_video_limit - 1 WHERE telegram_id = 303"
         )
         await conn.commit()
 
@@ -141,7 +141,7 @@ async def test_concurrent_last_quota_unit_only_claimed_once(tmp_path):
     assert results.count(False) == 2
 
     sub = await test_db.get_user_subscription(303)
-    assert sub["today_used"] == 20
+    assert sub["today_used"] == sub["daily_limit"]
     assert sub["today_remaining"] == 0
 
 
@@ -258,3 +258,100 @@ async def test_instagram_and_twitter_preserve_original_max_quality(tmp_path):
     })
     assert ok is True
     assert items[0]["url"] == "https://video.twimg.com/4k.mp4"
+
+
+@pytest.mark.asyncio
+async def test_light_pass_gates_4k_and_donate_minimum_4_inr(tmp_path):
+    """Light ₹9 pass covers 1080p only (not 2160p), and Donate requires >= ₹4 INR before generating QR."""
+    from handlers.payment import (
+        cb_donate_preset_amount,
+        fulfill_paid_order,
+        handle_custom_donate_amount,
+    )
+    from handlers.states import UserStates
+    from handlers.video import cb_start_video_download
+
+    test_db = Database(db_path=tmp_path / "tiers_donate.db")
+    await test_db.init_db()
+    await test_db.add_or_update_user(707, "donor", "Donor")
+    await test_db.activate_subscription(707, "go")  # ₹9 Light 1080p tier
+
+    # Light Pass user clicking 2160p must see Pro 4K / Max VIP upgrade paywall without deducting quota
+    cb_4k = MagicMock()
+    cb_4k.data = "vdl:dQw4w9WgXcQ:2160p"
+    cb_4k.from_user = MagicMock(id=707)
+    cb_4k.bot = MagicMock()
+    cb_4k.answer = AsyncMock()
+    cb_4k.message = MagicMock()
+    cb_4k.message.chat = MagicMock(id=707)
+    cb_4k.message.message_id = 11
+    cb_4k.message.edit_text = AsyncMock()
+
+    with patch("handlers.video.db", test_db), patch(
+        "utils.selection_session.selection_session_manager.enforce_session_validity", AsyncMock(return_value=True)
+    ), patch(
+        "utils.selection_session.selection_session_manager.register_session", AsyncMock()
+    ):
+        await cb_start_video_download(cb_4k)
+
+    edit_txt = cb_4k.message.edit_text.await_args.kwargs["text"]
+    assert "₹19" in edit_txt and "₹149" in edit_txt
+    assert (await test_db.get_user_subscription(707))["today_used"] == 0
+
+    # Donation under ₹4 (< 4) must NOT create order or send QR
+    msg_low = MagicMock()
+    msg_low.text = "3"
+    msg_low.from_user = MagicMock(id=707)
+    msg_low.answer = AsyncMock()
+    msg_low.answer_photo = AsyncMock()
+    state = AsyncMock()
+
+    with patch("handlers.payment.db", test_db):
+        await handle_custom_donate_amount(msg_low, state)
+
+    assert msg_low.answer_photo.await_count == 0
+    assert "Minimum donation" in msg_low.answer.await_args.args[0]
+
+    # Donation of ₹4 generates FamPay UPI QR and creates donate order cleanly
+    msg_ok = MagicMock()
+    msg_ok.text = "4"
+    msg_ok.from_user = MagicMock(id=707)
+    msg_ok.chat = MagicMock(id=707)
+    msg_ok.bot = MagicMock()
+    msg_ok.answer_photo = AsyncMock(return_value=MagicMock(message_id=99))
+
+    with patch("handlers.payment.db", test_db), patch(
+        "utils.selection_session.selection_session_manager.register_session", AsyncMock()
+    ):
+        await handle_custom_donate_amount(msg_ok, state)
+
+    state.clear.assert_awaited()
+    assert msg_ok.answer_photo.await_count == 1
+    assert "₹4.00" in msg_ok.answer_photo.await_args.kwargs["caption"]
+
+    # Preset callback ₹10 creates order + fulfills thank-you message
+    cb_preset = MagicMock()
+    cb_preset.data = "donate_amt:10"
+    cb_preset.from_user = MagicMock(id=707)
+    cb_preset.bot = MagicMock()
+    cb_preset.answer = AsyncMock()
+    cb_preset.message = MagicMock()
+    cb_preset.message.chat = MagicMock(id=707)
+    cb_preset.message.delete = AsyncMock()
+    cb_preset.message.answer_photo = AsyncMock(return_value=MagicMock(message_id=100))
+
+    with patch("handlers.payment.db", test_db), patch(
+        "utils.selection_session.selection_session_manager.register_session", AsyncMock()
+    ):
+        await cb_donate_preset_amount(cb_preset, state)
+
+    assert cb_preset.message.answer_photo.await_count == 1
+
+    # Fulfilling donate order sends thank-you without failing on missing media_id
+    d_order_id = await test_db.create_order(telegram_id=707, order_type="donate", amount_inr=10.0)
+    paid_d = await test_db.mark_order_paid(d_order_id, "555666777888")
+    thank_msg = MagicMock()
+    thank_msg.answer = AsyncMock()
+    with patch("handlers.payment.db", test_db):
+        await fulfill_paid_order(thank_msg, paid_d)
+    assert "Thank You for Donating" in thank_msg.answer.await_args.args[0]

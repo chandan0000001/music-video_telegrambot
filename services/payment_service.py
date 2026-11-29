@@ -26,14 +26,16 @@ class PaymentService:
 
     @staticmethod
     def get_price(order_type: str, quality: Optional[str] = None) -> float:
-        """Get price in INR for given order type or quality."""
+        """Get price in INR for given plan key or target resolution."""
         if order_type == "single":
-            if quality == "720p":
-                return float(PRICE_SINGLE_720P)
-            return float(PRICE_SINGLE_1080P)
+            if quality in ("1440p", "2160p"):
+                return float(SUBSCRIPTION_PLANS["pro"]["price"])
+            if quality == "1080p":
+                return float(SUBSCRIPTION_PLANS["go"]["price"])
+            return 0.0
 
         plan_key = order_type.replace("sub_", "").lower()
-        if plan_key == "weekly":
+        if plan_key in ("weekly", "light"):
             plan_key = "go"
         elif plan_key == "monthly":
             plan_key = "pro"
@@ -41,15 +43,17 @@ class PaymentService:
         if plan_key in SUBSCRIPTION_PLANS:
             return float(SUBSCRIPTION_PLANS[plan_key]["price"])
 
-        return float(PRICE_SINGLE_720P)
+        return float(SUBSCRIPTION_PLANS["go"]["price"])
 
     @staticmethod
     def generate_upi_uri(amount: float, order_id: str, note: str = "HD Video Download") -> str:
-        """Construct standard NPCI UPI URI scheme for GPay and UPI apps."""
-        clean_note = note.replace(" ", "%20")
+        """Construct standard NPCI UPI URI scheme for FamPay / GPay / all UPI apps (INR only)."""
+        from urllib.parse import quote
+        clean_note = quote(note, safe="")
+        clean_name = quote(PAYMENT_MERCHANT_NAME, safe="")
         return (
             f"upi://pay?pa={PAYMENT_UPI_ID}"
-            f"&pn={PAYMENT_MERCHANT_NAME}"
+            f"&pn={clean_name}"
             f"&am={amount:.2f}"
             f"&tr={order_id}"
             f"&tn={clean_note}"

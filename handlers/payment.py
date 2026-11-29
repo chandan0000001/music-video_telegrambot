@@ -7,6 +7,7 @@ import re
 import logging
 from datetime import datetime, timezone
 from aiogram import Router, F
+from aiogram.filters import Command
 from aiogram.types import Message, CallbackQuery, BufferedInputFile
 from aiogram.fsm.context import FSMContext
 
@@ -16,6 +17,7 @@ from config import (
     SUBSCRIPTION_PLANS,
     ORDER_EXPIRY_MINUTES,
     SUPPORTED_VIDEO_RESOLUTIONS,
+    MIN_DONATE_AMOUNT,
 )
 from database import db
 from utils.callback_data import parse_callback
@@ -27,6 +29,7 @@ from keyboards.quality_keyboard import (
     get_utr_check_again_keyboard,
     get_admin_payment_alert_keyboard,
     get_video_quality_keyboard,
+    get_donate_keyboard,
 )
 from handlers.states import UserStates
 from utils.time_utils import get_current_ist_str
@@ -39,17 +42,23 @@ router = Router(name="payment_router")
 
 def format_plan_name(order_type: str, quality: str = "720p") -> str:
     """Format human-readable plan name."""
+    if order_type == "donate":
+        return "❤️ Bot Support Donation (INR)"
     if order_type.startswith("sub_"):
         key = order_type.replace("sub_", "").lower()
+        if key in ("light", "weekly"):
+            key = "go"
+        elif key == "monthly":
+            key = "pro"
         if key in SUBSCRIPTION_PLANS:
             return SUBSCRIPTION_PLANS[key]["badge"]
         return f"{key.capitalize()} Pass"
-    return f"Single {quality} HD Video"
+    return f"HD Video Pass ({quality})"
 
 
 @router.callback_query(F.data.startswith("pay:"))
 async def cb_select_payment_plan(callback: CallbackQuery) -> None:
-    """User selected a payment plan (single, go, pro, ultra, max) from paywall."""
+    """User selected a subscription plan (Light 1080p ₹9, Pro 4K ₹19, Max Annual ₹149) from paywall."""
     from utils.selection_session import selection_session_manager
     if not await selection_session_manager.enforce_session_validity(callback):
         return
@@ -57,9 +66,9 @@ async def cb_select_payment_plan(callback: CallbackQuery) -> None:
     parts = await parse_callback(callback, "pay", (3, 4))
     if parts is None:
         return
-    plan_type = parts[1]        # 'single', 'go', 'pro', 'ultra', 'max'
+    plan_type = parts[1]        # 'go'/'light', 'pro', 'max'
     raw_video_id = parts[2]
-    raw_quality = parts[3] if len(parts) > 3 else "720p"
+    raw_quality = parts[3] if len(parts) > 3 else "1080p"
 
     # HIGH-4: Sanitize video_id and quality against strict patterns and allowlist
     clean_video_id = extract_youtube_id(f"https://www.youtube.com/watch?v={raw_video_id}")
@@ -69,7 +78,7 @@ async def cb_select_payment_plan(callback: CallbackQuery) -> None:
         await callback.answer("Invalid video ID format.", show_alert=True)
         return
 
-    clean_quality = raw_quality if raw_quality in SUPPORTED_VIDEO_RESOLUTIONS else "720p"
+    clean_quality = raw_quality if raw_quality in SUPPORTED_VIDEO_RESOLUTIONS else "1080p"
 
     user = callback.from_user
     user_id = user.id if user else 0
@@ -91,16 +100,19 @@ async def cb_select_payment_plan(callback: CallbackQuery) -> None:
     # Answer callback immediately if user passed validation to avoid Telegram spinner hang during QR/metadata setup
     await callback.answer("Generating UPI QR code...")
 
-    # Determine order_type and amount
-    if plan_type in ("go", "pro", "ultra", "max", "weekly", "monthly"):
-        plan_key = "go" if plan_type == "weekly" else ("pro" if plan_type == "monthly" else plan_type)
-        order_type = f"sub_{plan_key}"
-        amount = payment_service.get_price(order_type)
-        plan_display = format_plan_name(order_type)
+    # Map plan cleanly to Light 1080p (go ₹9), Pro 4K (pro ₹19), or Max Annual (max ₹149)
+    if plan_type in ("go", "light", "weekly"):
+        plan_key = "pro" if clean_quality in ("1440p", "2160p") else "go"
+    elif plan_type in ("pro", "ultra", "monthly"):
+        plan_key = "pro"
+    elif plan_type == "max":
+        plan_key = "max"
     else:
-        order_type = "single"
-        amount = payment_service.get_price("single", clean_quality)
-        plan_display = format_plan_name("single", clean_quality)
+        plan_key = "pro" if clean_quality in ("1440p", "2160p") else "go"
+
+    order_type = f"sub_{plan_key}"
+    amount = payment_service.get_price(order_type)
+    plan_display = format_plan_name(order_type)
 
     # Get video title
     info_success, info, _ = await media_service.get_media_info(f"https://www.youtube.com/watch?v={clean_video_id}")
@@ -259,7 +271,8 @@ async def cb_cancel_order(callback: CallbackQuery, state: FSMContext) -> None:
                     video_id=media_id,
                     available_resolutions=resolutions,
                     is_admin=is_admin,
-                    has_active_sub=has_active_sub
+                    has_active_sub=has_active_sub,
+                    plan_tier=sub.get("plan_tier") if sub else None,
                 ),
                 parse_mode="Markdown"
             )
@@ -592,7 +605,7 @@ async def alert_admin_unverified_payment(bot, order: dict, utr: str, user_name: 
         f"• **Amount Due:** `₹{amount:.2f}`\n"
         f"• **Submitted UTR:** `{utr}`\n\n"
         f"💡 **Admin Verification Guide:**\n"
-        f"1. Open your **Google Pay** (or Axis Bank) app on your phone.\n"
+        f"1. Open your **FamPay / UPI App** on your phone.\n"
         f"2. Go to **Transaction History**.\n"
         f"3. Verify if **₹{amount:.2f}** was credited with UTR `{utr}`.\n"
         f"4. If credited, tap **[ ✅ Force Approve & Deliver ]** below.\n"
@@ -611,7 +624,7 @@ async def alert_admin_unverified_payment(bot, order: dict, utr: str, user_name: 
 
 
 async def fulfill_paid_order(message: Message, order: dict) -> None:
-    """Deliver video or notify subscription activation strictly once per paid order."""
+    """Deliver video, subscription pass, or donation thank-you strictly once per paid order."""
     order_id = order.get("order_id")
     if order.get("fulfilled_at"):
         logger.info(f"Skipping duplicate fulfillment for already-fulfilled order {order_id}.")
@@ -625,6 +638,15 @@ async def fulfill_paid_order(message: Message, order: dict) -> None:
     media_id = order.get("media_id")
     quality = order.get("quality") or "720p"
     order_type = order.get("order_type", "")
+
+    if order_type == "donate":
+        amt = float(order.get("amount_inr") or 0)
+        await message.answer(
+            f"🙏 **Thank You for Donating ₹{amt:.2f}!**\n\n"
+            f"Your INR UPI support helps keep high-speed downloads running for everyone ❤️",
+            parse_mode="Markdown"
+        )
+        return
 
     if order_type.startswith("sub_"):
         plan_key = order_type.replace("sub_", "").lower()
@@ -646,3 +668,157 @@ async def fulfill_paid_order(message: Message, order: dict) -> None:
             resolution=quality,
             user_id=order["telegram_id"]
         )
+
+
+# ------------------------------------------------------------------
+# Donate (INR UPI Only • Minimum ₹4 to show QR)
+# ------------------------------------------------------------------
+
+def _donate_prompt_text() -> str:
+    min_amt = max(4, MIN_DONATE_AMOUNT)
+    return (
+        "❤️ <b>SUPPORT THE BOT (DONATE)</b>\n"
+        "────────────────────\n"
+        "If this bot saves you time, you can support server &amp; proxy costs via <b>INR UPI</b>.\n\n"
+        f"• <b>Currency:</b> INR (Indian Rupees UPI only)\n"
+        f"• <b>Minimum QR Amount:</b> <code>₹{min_amt}</code>\n\n"
+        "👇 <i>Pick an amount below or enter a custom INR amount:</i>"
+    )
+
+
+async def _send_donation_qr(target_msg: Message, user_id: int, amount: float, bot=None) -> None:
+    """Create a pending INR donation order and send the dynamic UPI QR (requires amount >= MIN_DONATE_AMOUNT)."""
+    order_id = await db.create_order(
+        telegram_id=user_id,
+        order_type="donate",
+        amount_inr=float(amount),
+        media_id=None,
+        media_title=f"Support Donation ₹{amount:.0f}",
+        quality="INR",
+    )
+    qr_bytes, upi_uri = payment_service.generate_qr_bytes(
+        amount=float(amount),
+        order_id=order_id,
+        note="Support Donation",
+    )
+    caption = (
+        f"❤️ **Donation QR Ready (`₹{amount:.2f}` INR)**\n"
+        f"🧾 **Order ID:** `{order_id}`\n"
+        f"⏰ **Valid For:** `{ORDER_EXPIRY_MINUTES} Minutes`\n\n"
+        f"📱 **Pay via FamPay / GPay / PhonePe / Paytm / Any UPI:**\n"
+        f"• **UPI ID (INR Only):** `{PAYMENT_UPI_ID}`\n\n"
+        f"After paying, tap **✅ Submit 12-Digit UTR** below so Admin can confirm your donation receipt 🙏"
+    )
+    qr_file = BufferedInputFile(qr_bytes, filename=f"donate_{order_id}.png")
+    qr_msg = await target_msg.answer_photo(
+        photo=qr_file,
+        caption=caption,
+        reply_markup=get_payment_qr_keyboard(order_id, upi_uri),
+        parse_mode="Markdown",
+    )
+    from utils.selection_session import selection_session_manager
+    await selection_session_manager.register_session(
+        bot=bot or target_msg.bot,
+        user_id=user_id,
+        chat_id=target_msg.chat.id,
+        message_id=qr_msg.message_id,
+        is_photo=True,
+    )
+
+
+@router.message(Command("donate"))
+async def cmd_donate(message: Message, state: FSMContext) -> None:
+    """Handle /donate command and ❤️ DONATE Quick Bar button."""
+    await state.clear()
+    await message.answer(
+        text=_donate_prompt_text(),
+        reply_markup=get_donate_keyboard(),
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data == "menu:donate")
+async def cb_donate_menu(callback: CallbackQuery, state: FSMContext) -> None:
+    """Open INR donation selection."""
+    await state.clear()
+    await callback.answer()
+    if callback.message:
+        await callback.message.answer(
+            text=_donate_prompt_text(),
+            reply_markup=get_donate_keyboard(),
+            parse_mode="HTML",
+        )
+
+
+@router.callback_query(F.data.startswith("donate_amt:"))
+async def cb_donate_preset_amount(callback: CallbackQuery, state: FSMContext) -> None:
+    """Generate UPI QR immediately for valid preset donation (>= MIN_DONATE_AMOUNT)."""
+    parts = await parse_callback(callback, "donate_amt", 2)
+    if parts is None:
+        return
+    try:
+        amount = float(parts[1])
+    except ValueError:
+        await callback.answer("Invalid donation amount.", show_alert=True)
+        return
+
+    min_amt = max(4, MIN_DONATE_AMOUNT)
+    if amount < min_amt:
+        await callback.answer(f"Minimum donation for QR is ₹{min_amt} INR.", show_alert=True)
+        return
+
+    await state.clear()
+    await callback.answer(f"Generating ₹{amount:.0f} INR QR...")
+    user_id = callback.from_user.id if callback.from_user else 0
+    if callback.message:
+        try:
+            await callback.message.delete()
+        except Exception:
+            pass
+        await _send_donation_qr(callback.message, user_id, amount, bot=callback.bot)
+
+
+@router.callback_query(F.data == "donate:custom")
+async def cb_donate_custom(callback: CallbackQuery, state: FSMContext) -> None:
+    """Prompt user to enter a custom INR donation amount (>= MIN_DONATE_AMOUNT)."""
+    min_amt = max(4, MIN_DONATE_AMOUNT)
+    await state.set_state(UserStates.waiting_for_donate_amount)
+    await callback.answer()
+    if callback.message:
+        await callback.message.answer(
+            f"✏️ <b>Enter Donation Amount (INR Only)</b>\n\n"
+            f"Type any whole number from <code>₹{min_amt}</code> upwards (e.g. <code>15</code>, <code>50</code>, <code>100</code>).\n"
+            f"<i>QR code only generates for amounts of ₹{min_amt} or more.</i>",
+            parse_mode="HTML",
+        )
+
+
+@router.message(UserStates.waiting_for_donate_amount)
+async def handle_custom_donate_amount(message: Message, state: FSMContext) -> None:
+    """Validate custom INR donation input strictly (>= MIN_DONATE_AMOUNT) before creating QR."""
+    raw = (message.text or "").strip().lstrip("₹").replace(",", "").strip()
+    try:
+        amount = round(float(raw), 2)
+    except ValueError:
+        await message.answer(
+            f"⚠️ Please enter a valid INR number (e.g. <code>10</code>). Minimum is <code>₹{max(4, MIN_DONATE_AMOUNT)}</code>.",
+            parse_mode="HTML",
+        )
+        return
+
+    min_amt = max(4, MIN_DONATE_AMOUNT)
+    if amount < min_amt:
+        await message.answer(
+            f"⚠️ <b>Minimum donation to show QR code is ₹{min_amt} INR.</b>\n"
+            f"Please enter <code>₹{min_amt}</code> or higher (INR UPI only).",
+            parse_mode="HTML",
+        )
+        return
+
+    if amount > 100000:
+        await message.answer("⚠️ Maximum single UPI donation allowed is ₹100,000 INR.")
+        return
+
+    await state.clear()
+    user_id = message.from_user.id if message.from_user else 0
+    await _send_donation_qr(message, user_id, amount, bot=message.bot)

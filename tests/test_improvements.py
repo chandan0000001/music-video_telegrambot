@@ -27,7 +27,7 @@ async def test_quota_refund_on_failed_vip_video_download(tmp_path: Path):
     await test_db.activate_subscription(uid, "go")
 
     sub_before = await test_db.get_user_subscription(uid)
-    assert sub_before["today_remaining"] == 20
+    assert sub_before["today_remaining"] == 30
 
     msg = MagicMock(spec=Message)
     msg.chat = MagicMock(id=uid)
@@ -59,7 +59,7 @@ async def test_quota_refund_on_failed_vip_video_download(tmp_path: Path):
 
     sub_after = await test_db.get_user_subscription(uid)
     assert sub_after["today_used"] == 0
-    assert sub_after["today_remaining"] == 20
+    assert sub_after["today_remaining"] == 30
 
 
 @pytest.mark.asyncio
@@ -234,5 +234,5 @@ async def test_plan_command_renders_free_and_vip_status(tmp_path: Path):
 
         await test_db.activate_subscription(uid, "pro")
         await cmd_or_cb_plan(msg)
-        assert "45/45" in msg.answer.call_args.kwargs["text"]
+        assert "60/60" in msg.answer.call_args.kwargs["text"]
 

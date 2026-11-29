@@ -100,6 +100,7 @@ HOME_ACTIONS = {
     "🎟 REDEEM COUPON": "coupon",
     "📜 HISTORY": "history",
     "❔ HELP": "help",
+    "❤️ DONATE": "donate",
     "🏠 MAIN MENU": "main",
     "🙈 HIDE BAR": "hide",
     "⚙️ ADMIN": "admin",
@@ -126,13 +127,15 @@ def get_home_reply_keyboard(is_admin: bool = False):
 
 
 def get_more_reply_keyboard(is_admin: bool = False):
-    """Secondary actions with an always-visible route back home or to hide the bar."""
+    """Secondary actions with Donate + always-visible route back home or to hide the bar."""
     rows = [
         ["🎁 INVITE & EARN", "🎟 REDEEM COUPON"],
-        ["📜 HISTORY", "❔ HELP"],
+        ["📜 HISTORY", "❤️ DONATE"],
     ]
     if is_admin:
-        rows.append(["⚙️ ADMIN"])
+        rows.append(["❔ HELP", "⚙️ ADMIN"])
+    else:
+        rows.append(["❔ HELP"])
     rows.append(["🏠 MAIN MENU", "🙈 HIDE BAR"])
     return _reply_keyboard(rows, "Choose an option, return home, or hide the bar…")
 

@@ -264,8 +264,9 @@ async def cmd_or_cb_plan(event: Message | CallbackQuery) -> None:
             "────────────────────\n"
             "• <b>Current Tier:</b> Normal (Free)\n"
             "• <b>Included:</b> Unlimited audio (MP3/M4A/WAV) &amp; 144p–720p HD videos\n"
-            "• <b>1080p / 2K / 4K:</b> Requires VIP Pass or single-video unlock\n\n"
-            "🎁 <i>Tip: Invite 3 friends (/referral) or use /coupon to unlock VIP free!</i>"
+            "• <b>1080p Full HD:</b> Light Pass (₹9/mo)\n"
+            "• <b>2K &amp; 4K UHD:</b> Pro 4K (₹19/mo) or MAX VIP (₹149/yr)\n\n"
+            "🎁 <i>Tip: Invite 3 friends (/referral), /coupon, or support us with /donate!</i>"
         )
 
     kb = get_back_to_main_keyboard()

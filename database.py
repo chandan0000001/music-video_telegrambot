@@ -791,7 +791,7 @@ class Database:
         elif "monthly" in plan_raw:
             plan_key = "monthly"
             plan_info = SUBSCRIPTION_PLANS["pro"]
-        elif "go" in plan_raw:
+        elif "go" in plan_raw or "light" in plan_raw:
             plan_key = "go"
             plan_info = SUBSCRIPTION_PLANS["go"]
         else:

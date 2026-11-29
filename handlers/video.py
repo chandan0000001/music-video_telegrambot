@@ -8,7 +8,7 @@ import logging
 from aiogram import Router, F
 from aiogram.types import CallbackQuery, Message
 
-from config import ADMIN_IDS, PRICE_SINGLE_720P, PRICE_SINGLE_1080P, SUBSCRIPTION_PLANS
+from config import ADMIN_IDS, SUBSCRIPTION_PLANS, is_4k_capable_plan
 from database import db
 from utils.callback_data import parse_callback
 from services.media_service import media_service
@@ -101,6 +101,7 @@ async def cb_choose_video_quality(callback: CallbackQuery) -> None:
     )
 
     if callback.message:
+        sub_tier = sub.get("plan_tier") if sub else None
         try:
             await callback.message.edit_text(
                 text=text,
@@ -108,7 +109,8 @@ async def cb_choose_video_quality(callback: CallbackQuery) -> None:
                     video_id=video_id,
                     available_resolutions=resolutions,
                     is_admin=is_admin,
-                    has_active_sub=has_active_sub
+                    has_active_sub=has_active_sub,
+                    plan_tier=sub_tier,
                 ),
                 parse_mode="HTML"
             )
@@ -126,7 +128,8 @@ async def cb_choose_video_quality(callback: CallbackQuery) -> None:
                     video_id=video_id,
                     available_resolutions=resolutions,
                     is_admin=is_admin,
-                    has_active_sub=has_active_sub
+                    has_active_sub=has_active_sub,
+                    plan_tier=sub_tier,
                 ),
                 parse_mode=None
             )
@@ -183,38 +186,46 @@ async def cb_start_video_download(callback: CallbackQuery) -> None:
         return
 
     quota_deducted = False
-    # Check paywall for 1080p and higher resolutions (720p is 100% Free)
+    # Check paywall for 1080p and higher resolutions (144p-720p is 100% Free)
     if resolution in ("1080p", "1440p", "2160p"):
         is_admin = user_id in ADMIN_IDS
         sub = await db.get_user_subscription(user_id)
-        has_active_sub = bool(sub and sub.get("is_active") and sub.get("today_remaining", 0) > 0)
+        needs_4k = resolution in ("1440p", "2160p")
+        sub_active = bool(sub and sub.get("is_active"))
+        tier_allows_res = bool(sub_active and (not needs_4k or is_4k_capable_plan(sub.get("plan_tier"))))
+        has_active_sub = bool(tier_allows_res and sub.get("today_remaining", 0) > 0)
 
         if not is_admin and not has_active_sub:
-            if sub and sub.get("is_active") and sub.get("today_remaining", 0) <= 0:
+            if sub_active and tier_allows_res and sub.get("today_remaining", 0) <= 0:
                 await _send_quota_exhausted_notice(callback, status_msg, sub)
                 return
 
-            price = PRICE_SINGLE_1080P
-            go_price = SUBSCRIPTION_PLANS.get("go", {}).get("price", 35)
-            pro_price = SUBSCRIPTION_PLANS.get("pro", {}).get("price", 100)
-            ultra_price = SUBSCRIPTION_PLANS.get("ultra", {}).get("price", 299)
-            max_price = SUBSCRIPTION_PLANS.get("max", {}).get("price", 799)
+            go_price = SUBSCRIPTION_PLANS.get("go", {}).get("price", 9)
+            pro_price = SUBSCRIPTION_PLANS.get("pro", {}).get("price", 19)
+            max_price = SUBSCRIPTION_PLANS.get("max", {}).get("price", 149)
             res_label = (
                 "4K UHD (2160p)" if resolution == "2160p"
                 else ("2K QHD (1440p)" if resolution == "1440p" else "1080p Full HD")
+            )
+            upgrade_note = (
+                f"⚡ <i>Your current Light Pass covers up to 1080p. Upgrade below for {html.escape(res_label)}:</i>\n\n"
+                if (sub_active and needs_4k and not tier_allows_res)
+                else f"Unlock <b>{html.escape(res_label)}</b> with a light monthly or annual pass:\n\n"
+            )
+            light_line = (
+                f"⚡ <b>Light 1080p:</b> <code>₹{go_price} / 30 Days</code> (30 HD/day)\n"
+                if resolution == "1080p" else ""
             )
             paywall_text = (
                 f"💎 <b>PREMIUM VIDEO ACCESS ({html.escape(resolution)})</b>\n"
                 "────────────────────\n"
                 "✨ Standard qualities (<code>144p</code> – <code>720p HD</code>) &amp; music are <b>100% Free</b>.\n"
-                f"Unlock <b>{html.escape(res_label)}</b> with an instant pass:\n\n"
-                f"⚡ <b>Single Video:</b> <code>₹{price}</code> (This video only)\n"
-                f"⚡ <b>Go Pass:</b> <code>₹{go_price} / 7 Days</code> (20 HD/day)\n"
-                f"🚀 <b>Pro Pass:</b> <code>₹{pro_price} / 30 Days</code> (45 HD/day)\n"
-                f"⚡ <b>Ultra Pass:</b> <code>₹{ultra_price} / 90 Days</code> (80 HD/day)\n"
-                f"👑 <b>Max VIP:</b> <code>₹{max_price} / 365 Days</code> (150 HD/4K/day)\n"
+                f"{upgrade_note}"
+                f"{light_line}"
+                f"🚀 <b>Pro 4K Pass:</b> <code>₹{pro_price} / 30 Days</code> (2K/4K • 60/day)\n"
+                f"👑 <b>Max VIP Annual:</b> <code>₹{max_price} / 1 Year</code> (All 4K/2GB • 150/day)\n"
                 "────────────────────\n"
-                "👇 <i>Tap below to generate your instant UPI QR code:</i>"
+                "👇 <i>Tap below to generate your instant INR UPI QR code:</i>"
             )
             await status_msg.edit_text(
                 text=paywall_text,
