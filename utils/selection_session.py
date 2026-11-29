@@ -39,7 +39,8 @@ class SelectionSessionManager:
         chat_id: int,
         message_id: Optional[int],
         video_id: str = "",
-        is_photo: bool = False
+        is_photo: bool = False,
+        is_payment_qr: bool = False
     ) -> None:
         """
         Register a new interactive selection or mode message.
@@ -50,33 +51,35 @@ class SelectionSessionManager:
 
         old_session = self._active_sessions.get(user_id)
         if old_session and old_session.get("message_id") != message_id:
-            old_mid = old_session.get("message_id")
-            old_cid = old_session.get("chat_id")
-            old_bot = old_session.get("bot") or bot
-            if old_bot and old_cid and old_mid:
-                try:
-                    supersede_text = (
-                        "🔄 <b>This request was superseded by your newer action.</b>\n\n"
-                        "👉 Hit <b>/start</b> or tap below to begin again."
-                    )
-                    if old_session.get("is_photo"):
-                        await old_bot.edit_message_caption(
-                            chat_id=old_cid,
-                            message_id=old_mid,
-                            caption=supersede_text,
-                            reply_markup=get_back_to_main_keyboard(),
-                            parse_mode="HTML"
+            # Payment QR codes should not be superseded by subsequent prompts
+            if not old_session.get("is_payment_qr"):
+                old_mid = old_session.get("message_id")
+                old_cid = old_session.get("chat_id")
+                old_bot = old_session.get("bot") or bot
+                if old_bot and old_cid and old_mid:
+                    try:
+                        supersede_text = (
+                            "🔄 <b>This request was superseded by your newer action.</b>\n\n"
+                            "👉 Hit <b>/start</b> or tap below to begin again."
                         )
-                    else:
-                        await old_bot.edit_message_text(
-                            chat_id=old_cid,
-                            message_id=old_mid,
-                            text=supersede_text,
-                            reply_markup=get_back_to_main_keyboard(),
-                            parse_mode="HTML"
-                        )
-                except Exception as e:
-                    logger.debug(f"Could not supersede previous message {old_mid}: {e}")
+                        if old_session.get("is_photo"):
+                            await old_bot.edit_message_caption(
+                                chat_id=old_cid,
+                                message_id=old_mid,
+                                caption=supersede_text,
+                                reply_markup=get_back_to_main_keyboard(),
+                                parse_mode="HTML"
+                            )
+                        else:
+                            await old_bot.edit_message_text(
+                                chat_id=old_cid,
+                                message_id=old_mid,
+                                text=supersede_text,
+                                reply_markup=get_back_to_main_keyboard(),
+                                parse_mode="HTML"
+                            )
+                    except Exception as e:
+                        logger.debug(f"Could not supersede previous message {old_mid}: {e}")
 
         self._active_sessions[user_id] = {
             "bot": bot,
@@ -84,6 +87,7 @@ class SelectionSessionManager:
             "chat_id": chat_id,
             "video_id": video_id,
             "is_photo": is_photo,
+            "is_payment_qr": is_payment_qr,
             "created_at": time.time()
         }
 

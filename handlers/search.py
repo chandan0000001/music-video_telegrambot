@@ -357,6 +357,26 @@ async def handle_user_text(message: Message, state: FSMContext) -> None:
         )
         return
 
+    # Check if input is a 12-digit UPI UTR number
+    if text.isdigit() and len(text) == 12:
+        user_id = user.id if user else 0
+        latest_pending = await db.get_latest_pending_order(user_id)
+        if latest_pending:
+            from handlers.payment import process_utr_submission
+            await state.set_state(UserStates.waiting_for_utr)
+            await state.update_data(order_id=latest_pending["order_id"])
+            await process_utr_submission(message, state, latest_pending["order_id"], text)
+            return
+        else:
+            await message.answer(
+                "ℹ️ <b>12-Digit Reference Number Detected</b>\n\n"
+                f"You entered <code>{html.escape(text)}</code>, which looks like a UPI UTR / Reference ID, but you have no active pending orders.\n\n"
+                "💡 If you wish to upgrade to VIP or make a donation, please select a plan via <b>/plan</b> or donate via <b>/donate</b> first.",
+                reply_markup=get_back_to_main_keyboard(),
+                parse_mode="HTML"
+            )
+            return
+
     # Check if input looks like a URL or web domain
     if looks_like_url(text):
         normalized_url = text.strip()

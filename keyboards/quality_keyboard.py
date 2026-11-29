@@ -199,7 +199,13 @@ def get_utr_check_again_keyboard(order_id: str, utr: str) -> InlineKeyboardMarku
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="🔄 Check Again",
+                    text="💬 Contact Admin (@coder_chandan)",
+                    url="https://t.me/coder_chandan"
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🔄 Re-check Status",
                     callback_data=f"recheck_utr:{order_id}:{utr}"
                 ),
                 InlineKeyboardButton(
@@ -208,10 +214,6 @@ def get_utr_check_again_keyboard(order_id: str, utr: str) -> InlineKeyboardMarku
                 )
             ],
             [
-                InlineKeyboardButton(
-                    text="💬 Contact Admin (@coder_chandan)",
-                    url="https://t.me/coder_chandan"
-                ),
                 InlineKeyboardButton(text="🔙 Main Menu", callback_data="menu:main")
             ]
         ]

@@ -1,39 +1,65 @@
+"""Export only selected media-site cookies, without exposing unrelated sessions.
+
+This exports an existing browser session; it does not establish that the session
+is still valid on another machine or guarantee that YouTube accepts its IP.
 """
-Synchronize live YouTube/Google session cookies from local Chrome profile into cookies.txt.
-Useful on EC2/Linux servers where Chrome is logged into Google/YouTube so yt-dlp
-always receives complete, fresh authentication cookies (including .google.com tokens).
-"""
-import os
-import sys
+import argparse
+import copy
 import http.cookiejar
+import os
+import tempfile
 from pathlib import Path
 
+YOUTUBE_DOMAINS = ("youtube.com", "google.com", "google.co.in")
+SOCIAL_DOMAINS = ("instagram.com", "twitter.com", "x.com")
 
-def sync_chrome_cookies(browser: str = "chrome", output_path: Path | None = None) -> int:
-    """Extract cookies from browser SQLite profile and write Netscape cookies.txt (0600)."""
+
+def write_scoped_cookies(cookies, target: Path, domains=YOUTUBE_DOMAINS) -> int:
+    """Atomically save unexpired, allowlisted cookies with owner-only permissions."""
+    selected = []
+    for cookie in cookies:
+        domain = cookie.domain.lstrip('.').lower()
+        if not cookie.is_expired() and any(domain == d or domain.endswith('.' + d) for d in domains):
+            exported = copy.deepcopy(cookie)
+            if exported.has_nonstandard_attr("HttpOnly"):
+                exported.set_nonstandard_attr("HTTPOnly", "")
+            selected.append(exported)
+    if not selected:
+        raise ValueError("No matching unexpired cookies found; existing cookie file was kept.")
+
+    target = Path(target)
+    fd, name = tempfile.mkstemp(prefix='.media-cookies-', dir=target.parent)
+    os.close(fd)
+    temporary = Path(name)
+    try:
+        jar = http.cookiejar.MozillaCookieJar(str(temporary))
+        for cookie in selected:
+            jar.set_cookie(cookie)
+        jar.save(ignore_discard=True, ignore_expires=False)
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return len(selected)
+
+
+def sync_chrome_cookies(browser: str = "chrome", output_path: Path | None = None, *, include_social: bool = False) -> int:
     from yt_dlp.cookies import extract_cookies_from_browser
 
-    target = output_path or (Path(__file__).resolve().parent.parent / "cookies.txt")
-    cj = extract_cookies_from_browser(browser)
-    netscape_cj = http.cookiejar.MozillaCookieJar(str(target))
-    count = 0
-    for cookie in cj:
-        netscape_cj.set_cookie(cookie)
-        count += 1
-    netscape_cj.save(ignore_discard=True, ignore_expires=True)
-    try:
-        os.chmod(target, 0o600)
-    except Exception:
-        pass
-    return count
+    target = output_path or (Path(__file__).resolve().parent.parent / 'cookies.txt')
+    domains = YOUTUBE_DOMAINS + SOCIAL_DOMAINS if include_social else YOUTUBE_DOMAINS
+    return write_scoped_cookies(extract_cookies_from_browser(browser), target, domains)
 
 
-if __name__ == "__main__":
-    browser_name = sys.argv[1] if len(sys.argv) > 1 else "chrome"
-    dest = Path(sys.argv[2]) if len(sys.argv) > 2 else None
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('browser', nargs='?', default='chrome')
+    parser.add_argument('output', nargs='?', type=Path)
+    parser.add_argument('--include-social', action='store_true', help='Also include Instagram, Twitter and X cookies.')
+    args = parser.parse_args()
     try:
-        total = sync_chrome_cookies(browser=browser_name, output_path=dest)
-        print(f"Synced {total} cookies from {browser_name} -> {dest or (Path(__file__).resolve().parent.parent / 'cookies.txt')}")
+        total = sync_chrome_cookies(args.browser, args.output, include_social=args.include_social)
+        print(f'Saved {total} scoped cookies with mode 0600.')
     except Exception as exc:
-        print(f"Cookie sync failed: {exc}", file=sys.stderr)
-        sys.exit(1)
+        # Browser/keyring exceptions may contain account details; do not echo them.
+        parser.exit(1, f'Cookie export failed ({type(exc).__name__}); existing output was not replaced.\n')

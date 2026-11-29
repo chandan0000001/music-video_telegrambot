@@ -220,9 +220,29 @@ Useful maintenance commands:
 # Restart after pulling updates
 sudo systemctl restart musicbot.service
 
-# Sync fresh Chrome cookies on server
-.venv/bin/python scripts/sync_chrome_cookies.py chrome cookies.txt
 ```
+
+Export cookies on the machine where you are signed in to your browser (a headless
+server usually has no browser session):
+
+```bash
+.venv/bin/python scripts/sync_chrome_cookies.py chrome cookies.txt
+# Use brave instead of chrome if that is your signed-in browser.
+# Add --include-social to include Instagram, Twitter and X sessions too.
+```
+
+The helper exports only unexpired cookies for the selected media domains, sets
+file permissions to `0600`, and replaces the destination atomically. An empty or
+failed export preserves the existing file. Keep this file out of Git and transfer
+it only to your own server using SSH/SCP.
+
+Exporting a session does not guarantee that YouTube will accept it on a server.
+YouTube can rotate cookies or reject requests from another IP. For persistent
+authentication failures, follow the official
+[YouTube cookie export instructions](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies)
+for a private browser session. Verify extraction on the target server before
+replacing its working cookie file. Missing Google-domain cookies alone do not
+establish the cause of an extraction failure.
 
 ### Termux / Windows Background Execution
 - **Termux:** `termux-wake-lock && nohup .venv/bin/python bot.py > logs/bot_background.log 2>&1 &`

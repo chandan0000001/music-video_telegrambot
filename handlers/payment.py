@@ -4,11 +4,14 @@ Handles paywall selection, dynamic QR generation (10-min validity), 12-digit UTR
 and automated verification with permanent admin proof logging.
 """
 import re
+import time
+import asyncio
 import logging
+from pathlib import Path
 from datetime import datetime, timezone
 from aiogram import Router, F
 from aiogram.filters import Command
-from aiogram.types import Message, CallbackQuery, BufferedInputFile
+from aiogram.types import Message, CallbackQuery, BufferedInputFile, FSInputFile
 from aiogram.fsm.context import FSMContext
 
 from config import (
@@ -178,7 +181,8 @@ async def cb_select_payment_plan(callback: CallbackQuery) -> None:
             chat_id=callback.message.chat.id,
             message_id=qr_msg.message_id,
             video_id=clean_video_id,
-            is_photo=True
+            is_photo=True,
+            is_payment_qr=True,
         )
 
 
@@ -335,28 +339,8 @@ def _verified_banner_text(order: dict, utr: str) -> str:
     )
 
 
-@router.message(UserStates.waiting_for_utr)
-async def handle_utr_input(message: Message, state: FSMContext) -> None:
-    """Handle 12-digit UTR text sent by user and request payment review."""
-    text = (message.text or "").strip()
-    if not text.isdigit() or len(text) != 12:
-        await send_vanishing_message(
-            message,
-            "🧐 <b>Bhai ye kaisa UTR number hai? Hawa me payment ho gayi kya? 😂</b>\n\n"
-            "⚠️ <i>UPI Reference ID / UTR me exactly <b>12 numeric digits</b> hone chahiye.</i>\n\n"
-            "Screenshot dekh ke apna asli 12-digit UTR dhyan se bhejo!",
-            delay=90.0,
-            parse_mode="HTML"
-        )
-        return
-
-    data = await state.get_data()
-    order_id = data.get("order_id")
-    if not order_id:
-        await state.clear()
-        await message.answer("❌ Order session expired. Please type `/start` to begin again.")
-        return
-
+async def process_utr_submission(message: Message, state: FSMContext, order_id: str, text: str) -> None:
+    """Handle 12-digit UTR verification with a 30-second countdown video and review fallback."""
     order = await db.get_order(order_id)
     if not order or not message.from_user or order.get("telegram_id") != message.from_user.id:
         await state.clear()
@@ -377,49 +361,147 @@ async def handle_utr_input(message: Message, state: FSMContext) -> None:
     user_name = user.username or user.first_name if user else "User"
     user_id = user.id if user else 0
 
+    from utils.selection_session import selection_session_manager
+    selection_session_manager.clear_session(user_id)
+
     is_banned, ban_msg = await payment_abuse_guard.check_payment_allowed(user_id)
     if is_banned:
         await state.clear()
         await message.answer(ban_msg, parse_mode="Markdown")
         return
 
-    checking_msg = await message.answer(
-        f"⏳ *Queued UTR* `{text}` *for synchronized payment verification...*",
-        parse_mode="Markdown"
+    countdown_video_path = Path(__file__).resolve().parent.parent / "assets" / "animations" / "countdown_30s.mp4"
+    status_caption = (
+        f"⏳ <b>Verifying Payment with Bank...</b>\n\n"
+        f"• <b>UTR:</b> <code>{text}</code>\n"
+        f"• <b>Order ID:</b> <code>{order_id}</code>\n"
+        f"• <b>Amount:</b> <code>₹{order['amount_inr']:.2f}</code>\n\n"
+        f"🔍 <i>Checking bank settlement records in real-time... Please wait (30s).</i>"
     )
 
-    # Validate order and request payment review
-    verified, msg = await payment_service.verify_order_utr(order_id, text)
+    checking_msg = None
+    is_video_msg = False
 
-    if verified:
-        await state.clear()
-        await checking_msg.edit_text(
-            _verified_banner_text(order, text),
+    if countdown_video_path.exists():
+        try:
+            checking_msg = await message.answer_video(
+                video=FSInputFile(str(countdown_video_path)),
+                caption=status_caption,
+                parse_mode="HTML"
+            )
+            is_video_msg = True
+        except Exception as e:
+            logger.warning(f"Could not send countdown video: {e}")
+
+    if not checking_msg:
+        checking_msg = await message.answer(
+            f"⏳ *Queued UTR* `{text}` *for synchronized payment verification (30s)...*",
             parse_mode="Markdown"
         )
+        is_video_msg = False
+
+    total_wait = 30.0
+    start_time = time.monotonic()
+    verified = False
+    msg = ""
+
+    while True:
+        verified, msg = await payment_service.verify_order_utr(order_id, text)
+        if verified or _is_hard_payment_block(msg):
+            break
+        elapsed = time.monotonic() - start_time
+        if elapsed >= total_wait:
+            break
+        sleep_chunk = min(7.5, total_wait - elapsed)
+        if sleep_chunk > 0:
+            await asyncio.sleep(sleep_chunk)
+
+    await state.clear()
+
+    if verified:
+        verified_text = _verified_banner_text(order, text)
+        if is_video_msg:
+            try:
+                await checking_msg.delete()
+            except Exception:
+                pass
+            await message.answer(verified_text, parse_mode="Markdown")
+        else:
+            await checking_msg.edit_text(verified_text, parse_mode="Markdown")
+
         # Notify Admin with permanent proof receipt
         await notify_admin_payment_proof(message.bot, order, text, user_name, user_id, auto_verified=True)
         # Dispatch video fulfillment or subscription activation
         await fulfill_paid_order(message, order)
     elif _is_hard_payment_block(msg):
-        await state.clear()
-        await checking_msg.edit_text(
-            f"❌ **Payment Verification Blocked**\n\n{msg}",
-            parse_mode="Markdown"
-        )
+        block_text = f"❌ **Payment Verification Blocked**\n\n{msg}"
+        if is_video_msg:
+            try:
+                await checking_msg.delete()
+            except Exception:
+                pass
+            await message.answer(block_text, parse_mode="Markdown")
+        else:
+            await checking_msg.edit_text(block_text, parse_mode="Markdown")
     else:
-        # Payment requires independent administrator verification
-        await checking_msg.edit_text(
-            f"⏳ **Verification Pending**\n\n"
-            f"UTR `{text}` was received and requires administrator review.\n\n"
-            f"An administrator must confirm the payment before access is activated. Tap **🔄 Check Again** to check approval status.",
-            reply_markup=get_utr_check_again_keyboard(order_id, text),
-            parse_mode="Markdown"
+        # After 30s without automatic bank confirmation -> Payment Under Review
+        review_text = (
+            "⚠️ <b>Payment Under Review</b>\n\n"
+            f"We could not automatically confirm UTR <code>{text}</code> with the bank within 30 seconds.\n\n"
+            f"• <b>Order ID:</b> <code>{order_id}</code>\n"
+            f"• <b>Amount Due:</b> <code>₹{order['amount_inr']:.2f}</code>\n"
+            f"• <b>Submitted UTR:</b> <code>{text}</code>\n\n"
+            "📌 <b>What happens next?</b>\n"
+            "Your transaction has been submitted for manual admin verification. Our administrator will verify the bank credit and approve your access shortly.\n\n"
+            "💡 <i>You can also contact Admin directly with your payment screenshot for instant approval:</i>"
         )
+        keyboard = get_utr_check_again_keyboard(order_id, text)
+        if is_video_msg:
+            try:
+                await checking_msg.delete()
+            except Exception:
+                pass
+            await message.answer(review_text, reply_markup=keyboard, parse_mode="HTML")
+        else:
+            await checking_msg.edit_text(
+                review_text,
+                reply_markup=keyboard,
+                parse_mode="HTML"
+            )
 
         # Notify Admin with manual verification guide (cooldown-throttled per user)
         if await payment_abuse_guard.should_send_admin_alert(user_id):
             await alert_admin_unverified_payment(message.bot, order, text, user_name, user_id)
+
+
+@router.message(UserStates.waiting_for_utr)
+async def handle_utr_input(message: Message, state: FSMContext) -> None:
+    """Handle 12-digit UTR text sent by user and request payment review."""
+    text = (message.text or "").strip()
+    if not text.isdigit() or len(text) != 12:
+        await send_vanishing_message(
+            message,
+            "🧐 <b>Bhai ye kaisa UTR number hai? Hawa me payment ho gayi kya? 😂</b>\n\n"
+            "⚠️ <i>UPI Reference ID / UTR me exactly <b>12 numeric digits</b> hone chahiye.</i>\n\n"
+            "Screenshot dekh ke apna asli 12-digit UTR dhyan se bhejo!",
+            delay=90.0,
+            parse_mode="HTML"
+        )
+        return
+
+    data = await state.get_data()
+    order_id = data.get("order_id")
+    if not order_id:
+        user_id = message.from_user.id if message.from_user else 0
+        latest_pending = await db.get_latest_pending_order(user_id)
+        if latest_pending:
+            order_id = latest_pending["order_id"]
+        else:
+            await state.clear()
+            await message.answer("❌ Order session expired. Please type `/start` to begin again.")
+            return
+
+    await process_utr_submission(message, state, order_id, text)
 
 
 @router.callback_query(F.data.startswith("recheck_utr:"))
@@ -504,14 +586,22 @@ async def cb_recheck_utr(callback: CallbackQuery, state: FSMContext) -> None:
                 parse_mode="Markdown"
             )
     else:
-        await callback.answer("Awaiting administrator approval.", show_alert=True)
+        await callback.answer("Still under review by administrator.", show_alert=True)
         if callback.message:
+            review_text = (
+                "⚠️ <b>Payment Under Review</b>\n\n"
+                f"UTR <code>{utr}</code> is currently being reviewed by the administrator.\n\n"
+                f"• <b>Order ID:</b> <code>{order_id}</code>\n"
+                f"• <b>Amount Due:</b> <code>₹{order['amount_inr']:.2f}</code>\n"
+                f"• <b>Submitted UTR:</b> <code>{utr}</code>\n\n"
+                "📌 <b>What happens next?</b>\n"
+                "Our administrator will verify the bank credit and activate your access shortly.\n\n"
+                "💡 <i>You can also contact Admin directly with your payment screenshot for instant approval:</i>"
+            )
             await callback.message.edit_text(
-                f"⏳ **Verification Pending**\n\n"
-                f"UTR `{utr}` is awaiting administrator approval.\n"
-                f"An administrator must confirm payment. Check again after approval, or re-enter the UTR to correct a typo.",
+                review_text,
                 reply_markup=get_utr_check_again_keyboard(order_id, utr),
-                parse_mode="Markdown"
+                parse_mode="HTML"
             )
 
 
@@ -783,6 +873,7 @@ async def _send_donation_qr(target_msg: Message, user_id: int, amount: float, bo
         chat_id=target_msg.chat.id,
         message_id=qr_msg.message_id,
         is_photo=True,
+        is_payment_qr=True,
     )
 
 

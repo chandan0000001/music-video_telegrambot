@@ -16,7 +16,7 @@ def test_welcome_escapes_name():
 
 def test_email_text_cannot_approve_payment():
     with patch('services.gmail_service.imaplib.IMAP4_SSL') as connect:
-        ok, reason = GmailService('test@example.com', 'password')._sync_check_utr('123456789012', 19)
+        ok, reason = GmailService('test@example.com', 'password', auto_verify=False)._sync_check_utr('123456789012', 19)
     assert not ok
     assert 'Manual' in reason
     connect.assert_not_called()

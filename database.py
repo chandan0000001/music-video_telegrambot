@@ -551,6 +551,23 @@ class Database:
             row = await cur.fetchone()
             return int(row[0]) if row else 0
 
+    async def get_latest_pending_order(self, telegram_id: int) -> Optional[dict[str, Any]]:
+        """Retrieve the most recent unexpired pending order for a user."""
+        from datetime import datetime, timezone
+
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        async with self._get_connection() as conn:
+            cur = await conn.execute(
+                """
+                SELECT * FROM orders
+                WHERE telegram_id = ? AND status = 'pending' AND expires_at > ?
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (telegram_id, now_iso),
+            )
+            row = await cur.fetchone()
+            return dict(row) if row else None
+
     async def is_utr_already_used(self, utr_number: str, exclude_order_id: Optional[str] = None) -> bool:
         """Check if UTR has already been successfully redeemed (anti-fraud)."""
         clean_utr = utr_number.strip()
