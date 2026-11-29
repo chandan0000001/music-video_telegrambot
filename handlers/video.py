@@ -253,21 +253,22 @@ async def cb_start_video_download(callback: CallbackQuery) -> None:
             preserved_title = status_msg.text.split("Title:")[1].split("\n")[0].strip()
         except Exception:
             preserved_title = None
+    if not preserved_title:
+        cached = media_service._get_cached_raw_info(video_id)
+        if cached and cached.get("title"):
+            preserved_title = cached["title"]
 
     await callback.answer(f"Starting {resolution} video download...")
-    chat_id = status_msg.chat.id if status_msg and status_msg.chat else user_id
     try:
         await status_msg.edit_text(f"⏳ <b>Starting {resolution} video download...</b>", parse_mode="HTML")
     except Exception:
         pass
-    anim_msg = await send_download_animation(callback.bot, chat_id)
     await execute_video_download_pipeline(
         status_msg=status_msg,
         video_id=video_id,
         resolution=resolution,
         user_id=user_id,
         bot=callback.bot,
-        anim_msg=anim_msg,
         video_title=preserved_title,
         quota_deducted=quota_deducted
     )
@@ -413,9 +414,10 @@ async def execute_video_download_pipeline(
                     parse_mode="HTML"
                 )
             else:
+                safe_err = html.escape(err or "Unknown error occurred.")
                 await telegram_service.update_status_with_keyboard(
                     status_msg,
-                    f"❌ *Video Processing Failed:*\n{err or 'Unknown error occurred.'}\n\n"
+                    f"❌ <b>Video Processing Failed:</b>\n{safe_err}\n\n"
                     f"Click below to retry the download or choose a different quality:",
                     reply_markup=get_retry_keyboard(retry_cb, back_cb)
                 )

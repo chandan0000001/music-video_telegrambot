@@ -121,3 +121,80 @@ def test_numeric_settings_use_fallbacks():
     assert _safe_int("not-a-number", 3) == 3
     assert _safe_int(" 12 ", 3) == 12
     assert _safe_int(None, 3) == 3
+
+
+@pytest.mark.asyncio
+async def test_record_download_normalizes_social_media_types(tmp_path):
+    """Ensure social download tags never violate downloads.media_type CHECK ('audio', 'video')."""
+    db = Database(tmp_path / 'downloads_norm.sqlite3')
+    await db.init_db()
+    await db.add_or_update_user(101, 'u', 'User')
+
+    for raw_type, expected in [
+        ('twitter_media', 'video'),
+        ('instagram_media', 'video'),
+        ('instagram_profile_dp', 'video'),
+        ('instagram_audio', 'audio'),
+    ]:
+        dl_id = await db.record_download(101, 'Title', 'https://x.com/i/status/1', raw_type, 'HD', 'orig', 'completed')
+        assert dl_id > 0
+
+    rows = await db.get_user_downloads(101)
+    assert len(rows) == 4
+    types = [r['media_type'] for r in rows]
+    assert types.count('audio') == 1
+    assert types.count('video') == 3
+
+
+@pytest.mark.asyncio
+async def test_media_service_skips_slow_js_by_default_and_skips_useless_retry(tmp_path):
+    """Verify fast default ydl_opts and immediate bailout on format/bot block when 0 proxies exist."""
+    from services.media_service import MediaService
+
+    svc = MediaService(temp_base=tmp_path)
+    opts = svc._get_common_ydl_opts()
+    assert 'remote_components' not in opts
+    assert 'js_runtimes' not in opts
+
+    with patch('services.media_service.youtube_proxy_manager.get_proxies', return_value=[]):
+        assert svc._should_skip_same_ip_retry('ERROR: [youtube] xyz: Requested format is not available') is True
+        with patch.object(svc, '_sync_download', side_effect=RuntimeError('Requested format is not available')) as dl:
+            ok, _, err, jdir = await svc.process_audio('https://www.youtube.com/watch?v=GyezDhmHsS8', 'mp3', '192')
+        assert dl.call_count == 1
+        assert not ok
+        assert '--list-formats' not in err
+        assert 'blocked stream extraction' in err
+        svc.cleanup_job_dir(jdir)
+
+
+@pytest.mark.asyncio
+async def test_embed_audio_metadata_stream_copies_mp3(tmp_path):
+    """Verify embed_audio_metadata avoids re-encoding MP3 inputs with libmp3lame."""
+    inp = tmp_path / 'in.mp3'
+    out = tmp_path / 'out.mp3'
+    inp.write_bytes(b'ID3test')
+    captured = {}
+
+    async def fake_run(cmd, timeout=60):
+        captured['cmd'] = cmd
+        out.write_bytes(b'ID3out')
+        return True, ''
+
+    svc = FFmpegService()
+    with patch.object(svc, '_run_command', side_effect=fake_run):
+        ok = await svc.embed_audio_metadata(inp, out, 'Title', 'Artist')
+    assert ok is True
+    assert '-c:a' in captured['cmd']
+    idx = captured['cmd'].index('-c:a')
+    assert captured['cmd'][idx + 1] == 'copy'
+    assert 'libmp3lame' not in captured['cmd']
+
+
+@pytest.mark.asyncio
+async def test_animation_timeout_does_not_block_pipeline():
+    """Verify send_download_animation returns None quickly on upload timeout or FloodWait."""
+    from utils.animation_helper import send_download_animation
+
+    bot = MagicMock()
+    bot.send_animation = AsyncMock(side_effect=asyncio.TimeoutError)
+    assert await send_download_animation(bot, 123) is None

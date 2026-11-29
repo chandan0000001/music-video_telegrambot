@@ -362,9 +362,9 @@ async def _execute_twitter_download(message: Message, url: str, check_spam: bool
             telegram_id=user_id,
             media_title=title,
             source=url,
-            media_type="twitter_media",
+            media_type="video",
             selected_quality="Original HD",
-            selected_format="original",
+            selected_format="twitter_media",
             status="completed"
         )
 

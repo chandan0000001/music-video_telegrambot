@@ -443,22 +443,27 @@ class FFmpegService:
         """Embed title, artist and optional cover artwork thumbnail into MP3 audio file."""
         cmd = [self.ffmpeg_path, "-y", "-i", str(input_path)]
         if cover_image_path and cover_image_path.exists():
+            audio_codec_args = (
+                ["-c:a", "copy"]
+                if input_path.suffix.lower() == ".mp3"
+                else ["-c:a", "libmp3lame", "-b:a", "320k"]
+            )
             cmd.extend([
                 "-i", str(cover_image_path),
                 "-map", "0:a",
                 "-map", "1:0",
-                "-c:a", "libmp3lame",
-                "-b:a", "320k",
+                *audio_codec_args,
                 "-c:v", "mjpeg",
                 "-id3v2_version", "3",
                 "-metadata:s:v", 'title="Album cover"',
                 "-metadata:s:v", 'comment="Cover (front)"'
             ])
         else:
-            cmd.extend([
-                "-c:a", "libmp3lame",
-                "-b:a", "320k"
-            ])
+            cmd.extend(
+                ["-c:a", "copy"]
+                if input_path.suffix.lower() == ".mp3"
+                else ["-c:a", "libmp3lame", "-b:a", "320k"]
+            )
 
         clean_title = self.sanitize_metadata(title)
         clean_artist = self.sanitize_metadata(artist)

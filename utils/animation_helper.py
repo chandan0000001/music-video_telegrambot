@@ -46,47 +46,35 @@ async def send_download_animation(bot: Bot, chat_id: int) -> Optional[Message]:
         # 1. If file_id is cached, deliver immediately (0.05s response time)
         if file_key in _FILE_ID_CACHE:
             try:
-                anim_msg = await bot.send_animation(
-                    chat_id=chat_id,
-                    animation=_FILE_ID_CACHE[file_key],
-                    disable_notification=True
+                anim_msg = await asyncio.wait_for(
+                    bot.send_animation(
+                        chat_id=chat_id,
+                        animation=_FILE_ID_CACHE[file_key],
+                        disable_notification=True
+                    ),
+                    timeout=2.0,
                 )
                 return anim_msg
             except TelegramBadRequest:
-                # If cached file_id expired or became invalid, evict from cache
                 _FILE_ID_CACHE.pop(file_key, None)
-            except TelegramRetryAfter as e:
-                wait = float(getattr(e, "retry_after", 1.0))
-                if wait <= 2:
-                    await asyncio.sleep(wait + 0.2)
-                    return await bot.send_animation(
-                        chat_id=chat_id,
-                        animation=_FILE_ID_CACHE.get(file_key, FSInputFile(str(chosen))),
-                        disable_notification=True
-                    )
+            except (TelegramRetryAfter, asyncio.TimeoutError):
                 return None
             except Exception as e:
                 logger.debug(f"Failed sending cached animation {file_key}: {e}")
 
-        # 2. Upload file directly
+        # 2. Upload file directly with bounded timeout so cold uploads never delay media pipeline
         input_file = FSInputFile(str(chosen))
         try:
-            anim_msg = await bot.send_animation(
-                chat_id=chat_id,
-                animation=input_file,
-                disable_notification=True
-            )
-        except TelegramRetryAfter as e:
-            wait = float(getattr(e, "retry_after", 1.0))
-            if wait <= 2:
-                await asyncio.sleep(wait + 0.2)
-                anim_msg = await bot.send_animation(
+            anim_msg = await asyncio.wait_for(
+                bot.send_animation(
                     chat_id=chat_id,
                     animation=input_file,
                     disable_notification=True
-                )
-            else:
-                return None
+                ),
+                timeout=2.5,
+            )
+        except (TelegramRetryAfter, asyncio.TimeoutError):
+            return None
 
         # 3. Cache the newly generated file_id
         if anim_msg and getattr(anim_msg, "animation", None) and getattr(anim_msg.animation, "file_id", None):

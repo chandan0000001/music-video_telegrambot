@@ -240,6 +240,9 @@ class Database:
         status: str = "pending"
     ) -> int:
         """Create a new download record with 'pending' status."""
+        # Schema CHECK enforces ('audio', 'video'); normalize source-specific labels safely.
+        raw_type = (media_type or "").strip().lower()
+        clean_media_type = "audio" if "audio" in raw_type else "video"
         async with self._get_connection() as conn:
             cursor = await conn.execute(
                 """
@@ -248,7 +251,7 @@ class Database:
                     selected_quality, selected_format, status
                 ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (telegram_id, media_title, source, media_type, selected_quality, selected_format, status)
+                (telegram_id, media_title, source, clean_media_type, selected_quality, selected_format, status)
             )
             await conn.commit()
             return cursor.lastrowid or 0

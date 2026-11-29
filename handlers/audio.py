@@ -2,6 +2,7 @@
 Audio Download and FFmpeg Conversion Handler
 """
 import asyncio
+import html
 import logging
 from aiogram import Router, F
 from aiogram.types import CallbackQuery
@@ -172,14 +173,16 @@ async def cb_start_audio_download(callback: CallbackQuery) -> None:
             preserved_title = status_msg.text.split("Title:")[1].split("\n")[0].strip()
         except Exception:
             pass
+    else:
+        cached = media_service._get_cached_raw_info(video_id)
+        if cached and cached.get("title"):
+            preserved_title = cached["title"]
 
     chat_id = status_msg.chat.id if status_msg and status_msg.chat else user_id
     try:
         await status_msg.edit_text(f"⏳ <b>Starting {selected_format.upper()} ({bitrate}kbps) audio download...</b>", parse_mode="HTML")
     except Exception:
         pass
-
-    anim_msg = await send_download_animation(callback.bot, chat_id)
 
     canonical_url = f"https://www.youtube.com/watch?v={video_id}"
 
@@ -195,11 +198,11 @@ async def cb_start_audio_download(callback: CallbackQuery) -> None:
     )
 
     media_title = preserved_title
+    anim_msg = None
 
     # Check per-user limit
     can_start, limit_msg = await queue_manager.can_user_start_job(user_id)
     if not can_start:
-        await vanish_download_animation(anim_msg)
         await status_msg.edit_text(limit_msg, parse_mode="Markdown")
         return
 
@@ -288,9 +291,10 @@ async def cb_start_audio_download(callback: CallbackQuery) -> None:
                     parse_mode="HTML"
                 )
             else:
+                safe_err = html.escape(err or "Unknown error occurred.")
                 await telegram_service.update_status_with_keyboard(
                     status_msg,
-                    f"❌ *Audio Processing Failed:*\n{err or 'Unknown error occurred.'}\n\n"
+                    f"❌ <b>Audio Processing Failed:</b>\n{safe_err}\n\n"
                     f"Click below to retry the download or choose a different format:",
                     reply_markup=get_retry_keyboard(retry_cb, back_cb)
                 )

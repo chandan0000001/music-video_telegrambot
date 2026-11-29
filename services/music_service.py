@@ -41,8 +41,7 @@ class MusicService:
             "quiet": True,
             "no_warnings": True,
             "skip_download": True,
-            "socket_timeout": 15,
-            "remote_components": ["ejs:github"],
+            "socket_timeout": 12,
         }
         if YTDLP_PROXY:
             ydl_opts["proxy"] = YTDLP_PROXY

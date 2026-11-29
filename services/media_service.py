@@ -213,15 +213,24 @@ class MediaService:
         except Exception as e:
             logger.warning(f"Unexpected error removing temp dir {job_dir}: {e}")
 
-    def _get_common_ydl_opts(self, with_cookies: bool = False, proxy: Optional[str] = None) -> Dict[str, Any]:
-        """Base options for yt-dlp metadata and downloads."""
+    def _get_common_ydl_opts(
+        self,
+        with_cookies: bool = False,
+        proxy: Optional[str] = None,
+        use_js_runtime: bool = False,
+    ) -> Dict[str, Any]:
+        """Base options for yt-dlp metadata and downloads.
+
+        Defaults to yt-dlp's fast native client extraction without triggering slow JS
+        EJS challenge execution unless explicitly requested via use_js_runtime=True.
+        """
         from config import get_cookie_file, YTDLP_PROXY
-        opts: Dict[str, Any] = {
-            "remote_components": ["ejs:github"],
-        }
-        node_bin = shutil.which("node") or shutil.which("nodejs")
-        if node_bin:
-            opts["js_runtimes"] = {"node": {"path": node_bin}}
+        opts: Dict[str, Any] = {}
+        if use_js_runtime:
+            opts["remote_components"] = ["ejs:github"]
+            node_bin = shutil.which("node") or shutil.which("nodejs")
+            if node_bin:
+                opts["js_runtimes"] = {"node": {"path": node_bin}}
         opts["proxy"] = proxy if proxy is not None else (YTDLP_PROXY or "")
         opts["noplaylist"] = True
         # Use yt-dlp's current client defaults; do not silently read a browser profile.
@@ -230,6 +239,35 @@ class MediaService:
             if cookie_file:
                 opts["cookiefile"] = str(cookie_file)
         return opts
+
+    @staticmethod
+    def _should_skip_same_ip_retry(err_msg: str) -> bool:
+        """Return True when retrying immediately on the same unproxied IP will only waste ~15-30s."""
+        low = (err_msg or "").lower()
+        if youtube_proxy_manager.get_proxies():
+            return False
+        return any(
+            marker in low
+            for marker in (
+                "requested format is not available",
+                "sign in to confirm",
+                "not a bot",
+                "private video",
+                "video unavailable",
+                "members-only",
+            )
+        )
+
+    @staticmethod
+    def _format_download_failure(prefix: str, last_error: str) -> str:
+        """Return clean HTML-safe error text instead of raw yt-dlp CLI flags."""
+        low = (last_error or "").lower()
+        if "requested format is not available" in low or "sign in to confirm" in low or "not a bot" in low:
+            return (
+                f"{prefix}: YouTube blocked stream extraction from this server IP "
+                "(cookies/proxies need refreshing). Please retry in a moment or contact Admin."
+            )
+        return f"{prefix}: {last_error[:120]}"
 
     def _apply_turbo_downloader(self, opts: Dict[str, Any]) -> None:
         """Enable multi-connection parallel downloads via aria2c if available."""
@@ -672,13 +710,13 @@ class MediaService:
             "max_filesize": MAX_DOWNLOAD_SIZE_BYTES,
             "quiet": True,
             "no_warnings": True,
-            "socket_timeout": 30,
+            "socket_timeout": 15,
             "concurrent_fragment_downloads": 8,
             "buffersize": 4 * 1024 * 1024,
             "http_chunk_size": 10485760,
-            "retries": 10,
-            "fragment_retries": 10,
-            "file_access_retries": 5,
+            "retries": 4,
+            "fragment_retries": 4,
+            "file_access_retries": 3,
             "nocheckcertificate": False,
             "progress_hooks": [self._make_size_progress_hook(tracker)],
         }
@@ -699,6 +737,8 @@ class MediaService:
             except Exception as e:
                 last_error = str(e)
                 logger.warning(f"Audio download attempt {attempt} failed for {video_url}: {e}")
+                if self._should_skip_same_ip_retry(last_error):
+                    break
                 if attempt < 2:
                     await asyncio.sleep(1.5)
 
@@ -706,7 +746,7 @@ class MediaService:
             classified = classify_media_restriction(last_error)
             if classified:
                 return False, None, classified[1], job_dir
-            return False, None, f"Audio download failed: {last_error[:100]}", job_dir
+            return False, None, self._format_download_failure("Audio download failed", last_error), job_dir
 
         # Identify downloaded file
         downloaded_files = list(job_dir.glob("input_audio.*"))
@@ -723,12 +763,37 @@ class MediaService:
             except Exception:
                 pass
 
-        # Convert using FFmpeg
-        converted = await ffmpeg_service.convert_audio(
-            input_file=raw_audio_file,
-            output_file=output_file,
-            target_format=output_format,
-            bitrate_kbps=bitrate_kbps
+        # Convert audio with FFmpeg and fetch metadata/thumbnail concurrently to overlap I/O latency
+        thumb_path = job_dir / "thumb.jpg"
+
+        async def _fetch_meta_and_thumb() -> tuple[str, str, bool]:
+            try:
+                vid_id = extract_youtube_id(video_url) or ""
+                raw_info = self._get_cached_raw_info(vid_id) if vid_id else None
+                if not raw_info:
+                    raw_info = await asyncio.to_thread(self._sync_extract_info, video_url)
+                    if vid_id and raw_info:
+                        self._set_cached_raw_info(vid_id, raw_info)
+                t_title = raw_info.get("title", "audio")
+                t_artist = raw_info.get("uploader") or raw_info.get("channel") or "Unknown"
+                thumbs = raw_info.get("thumbnails") or []
+                thumb_ok = False
+                if thumbs:
+                    # Pick a lightweight mid/high thumbnail cleanly instead of multi-MB originals
+                    chosen_thumb = thumbs[-2]["url"] if len(thumbs) >= 2 else thumbs[-1]["url"]
+                    thumb_ok = await self.download_thumbnail(chosen_thumb, thumb_path)
+                return t_title, t_artist, thumb_ok
+            except Exception:
+                return "audio", "Unknown", False
+
+        converted, (title, artist, has_thumb) = await asyncio.gather(
+            ffmpeg_service.convert_audio(
+                input_file=raw_audio_file,
+                output_file=output_file,
+                target_format=output_format,
+                bitrate_kbps=bitrate_kbps,
+            ),
+            _fetch_meta_and_thumb(),
         )
 
         if not converted or not output_file.exists():
@@ -754,25 +819,6 @@ class MediaService:
                 duration = int(float(probe["format"]["duration"]))
             except (ValueError, TypeError):
                 duration = 0
-
-        # Try to download thumbnail if available (prefer cached metadata before network fetch)
-        thumb_path = job_dir / "thumb.jpg"
-        has_thumb = False
-        try:
-            vid_id = extract_youtube_id(video_url) or ""
-            raw_info = self._get_cached_raw_info(vid_id) if vid_id else None
-            if not raw_info:
-                raw_info = await asyncio.to_thread(self._sync_extract_info, video_url)
-                if vid_id and raw_info:
-                    self._set_cached_raw_info(vid_id, raw_info)
-            title = raw_info.get("title", "audio")
-            artist = raw_info.get("uploader") or raw_info.get("channel") or "Unknown"
-            thumbnails = raw_info.get("thumbnails", [])
-            if thumbnails:
-                has_thumb = await self.download_thumbnail(thumbnails[-1]["url"], thumb_path)
-        except Exception:
-            title = "audio"
-            artist = "Unknown"
 
         result = {
             "file_path": output_file,
@@ -838,14 +884,14 @@ class MediaService:
             "max_filesize": MAX_DOWNLOAD_SIZE_BYTES,
             "quiet": True,
             "no_warnings": True,
-            "socket_timeout": 30,
+            "socket_timeout": 15,
             "merge_output_format": "mp4",
             "concurrent_fragment_downloads": 8,
             "buffersize": 4 * 1024 * 1024,
             "http_chunk_size": 10485760,
-            "retries": 10,
-            "fragment_retries": 10,
-            "file_access_retries": 5,
+            "retries": 4,
+            "fragment_retries": 4,
+            "file_access_retries": 3,
             "nocheckcertificate": False,
             "progress_hooks": [self._make_size_progress_hook(tracker)],
         }
@@ -866,6 +912,8 @@ class MediaService:
             except Exception as e:
                 last_error = str(e)
                 logger.warning(f"Video download attempt {attempt} failed for {video_url} at {resolution}: {e}")
+                if self._should_skip_same_ip_retry(last_error):
+                    break
                 if attempt < 2:
                     await asyncio.sleep(2)
 
@@ -873,7 +921,7 @@ class MediaService:
             classified = classify_media_restriction(last_error)
             if classified:
                 return False, None, classified[1], job_dir
-            return False, None, f"Video download failed: {last_error[:100]}", job_dir
+            return False, None, self._format_download_failure("Video download failed", last_error), job_dir
 
         downloaded_files = list(job_dir.glob("input_media.*"))
         if not downloaded_files:

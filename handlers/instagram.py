@@ -211,9 +211,9 @@ async def _execute_instagram_profile(message: Message, username: str, check_spam
                     telegram_id=user_id,
                     media_title=f"Instagram Profile DP: @{u_name}",
                     source=f"https://instagram.com/{clean_user}",
-                    media_type="instagram_profile_dp",
+                    media_type="video",
                     selected_quality="Original HD",
-                    selected_format="jpg",
+                    selected_format="instagram_profile_dp",
                     status="completed"
                 )
                 return
@@ -320,7 +320,7 @@ async def _execute_instagram_audio(
         telegram_id=user_id,
         media_title=f"{track_title} - {track_artist}",
         source=url,
-        media_type="instagram_audio",
+        media_type="audio",
         selected_quality="Original Audio",
         selected_format="mp3",
         status="completed" if sent else "failed"
@@ -597,9 +597,9 @@ async def _execute_instagram_download(message: Message, url: str, check_spam: bo
             telegram_id=user_id,
             media_title=title,
             source=url,
-            media_type="instagram_media",
+            media_type="video",
             selected_quality="Original HD",
-            selected_format="original",
+            selected_format="instagram_media",
             status="completed"
         )
 
