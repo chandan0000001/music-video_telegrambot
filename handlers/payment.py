@@ -576,7 +576,7 @@ async def notify_admin_payment_proof(bot, order: dict, utr: str, user_name: str,
         f"• **Plan:** {plan_desc}\n"
         f"• **Amount Paid:** `₹{order['amount_inr']:.2f}`\n"
         f"• **UTR Number:** `{utr}`\n"
-        f"• **Payment Method:** Google Pay / UPI\n"
+        f"• **Payment Method:** FamPay / UPI\n"
         f"• **Timestamp:** `{now_str}`\n"
         f"• **Status:** `{status_label}`\n\n"
         f"💾 *Saved permanently in database.*"

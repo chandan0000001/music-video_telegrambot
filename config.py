@@ -279,6 +279,12 @@ PAYMENT_UPI_ID: str = os.getenv("PAYMENT_UPI_ID", "")
 PAYMENT_MERCHANT_NAME: str = os.getenv("PAYMENT_MERCHANT_NAME", "Music & Video Bot")
 GMAIL_USER: str = os.getenv("GMAIL_USER", "")
 GMAIL_APP_PASSWORD: str = os.getenv("GMAIL_APP_PASSWORD", "").replace(" ", "")
+ENABLE_GMAIL_AUTO_VERIFY: bool = os.getenv("ENABLE_GMAIL_AUTO_VERIFY", "false").lower() in ("true", "1", "yes")
+PAYMENT_EMAIL_SENDERS: tuple[str, ...] = tuple(
+    s.strip().lower()
+    for s in os.getenv("PAYMENT_EMAIL_SENDERS", "no-reply@famapp.in,noreply@famapp.in").split(",")
+    if s.strip()
+)
 MIN_DONATE_AMOUNT: int = max(1, _safe_int(os.getenv("MIN_DONATE_AMOUNT"), 4))
 
 # Legacy env compatibility (single-video paywall replaced by light monthly/annual passes)

@@ -5,6 +5,7 @@ import asyncio
 import os
 import time
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -355,3 +356,72 @@ async def test_light_pass_gates_4k_and_donate_minimum_4_inr(tmp_path):
     with patch("handlers.payment.db", test_db):
         await fulfill_paid_order(thank_msg, paid_d)
     assert "Thank You for Donating" in thank_msg.answer.await_args.args[0]
+
+
+def _make_raw_famapp_email(
+    *,
+    from_hdr: str = "FamApp <no-reply@famapp.in>",
+    auth_hdr: str = "mx.google.com; dkim=pass header.i=@famapp.in header.d=famapp.in; spf=pass",
+    subject: str = "You received ₹19.0 in your FamX account",
+    body_html: str = "<p>Hey Chandan, You have successfully received ₹19.00</p><p>UTR : 669916217795</p>",
+    date_dt: Optional[datetime] = None,
+) -> bytes:
+    from email.message import EmailMessage
+    from email.utils import format_datetime
+
+    msg = EmailMessage()
+    msg["From"] = from_hdr
+    msg["To"] = "merchant@example.com"
+    msg["Subject"] = subject
+    msg["Date"] = format_datetime(date_dt or datetime.now(timezone.utc))
+    if auth_hdr:
+        msg["Authentication-Results"] = auth_hdr
+    msg.set_content("FamApp notification")
+    msg.add_alternative(body_html, subtype="html")
+    return msg.as_bytes()
+
+
+def test_gmail_famapp_auto_verify_strict_security():
+    """FamApp Gmail verifier accepts valid DKIM incoming credits and rejects spoofs, outgoing txns, and stale emails."""
+    from services.gmail_service import GmailService
+
+    svc = GmailService("bot@gmail.com", "abcd efgh ijkl mnop", auto_verify=True)
+    now_utc = datetime.now(timezone.utc)
+    order_created = (now_utc - timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M:%S")
+
+    # 1. Legitimate DKIM-verified FamApp incoming credit passes
+    good_raw = _make_raw_famapp_email(date_dt=now_utc)
+    ok, _ = svc._is_valid_fampay_credit_email(good_raw, "669916217795", 19.0, order_created)
+    assert ok is True
+
+    # 2. Display-name spoof from attacker domain is rejected
+    spoof_from = _make_raw_famapp_email(from_hdr='"no-reply@famapp.in" <attacker@evil.com>', date_dt=now_utc)
+    ok, _ = svc._is_valid_fampay_credit_email(spoof_from, "669916217795", 19.0, order_created)
+    assert ok is False
+
+    # 3. Missing or failing DKIM header is rejected
+    no_dkim = _make_raw_famapp_email(auth_hdr="mx.google.com; dkim=fail; spf=fail", date_dt=now_utc)
+    ok, _ = svc._is_valid_fampay_credit_email(no_dkim, "669916217795", 19.0, order_created)
+    assert ok is False
+
+    # 4. Outgoing payment receipt ("Your payment of ₹19.0 is successful / successfully paid") is rejected
+    outgoing = _make_raw_famapp_email(
+        subject="Your payment of ₹19.0 is successful",
+        body_html="<p>Hey Chandan, You have successfully paid ₹19.00</p><p>UTR : 669916217795</p>",
+        date_dt=now_utc,
+    )
+    ok, _ = svc._is_valid_fampay_credit_email(outgoing, "669916217795", 19.0, order_created)
+    assert ok is False
+
+    # 5. Wrong amount or predated email rejected
+    wrong_amt = _make_raw_famapp_email(
+        subject="You received ₹9.0 in your FamX account",
+        body_html="<p>You have successfully received ₹9.00</p><p>UTR : 669916217795</p>",
+        date_dt=now_utc,
+    )
+    ok, _ = svc._is_valid_fampay_credit_email(wrong_amt, "669916217795", 19.0, order_created)
+    assert ok is False
+
+    stale_mail = _make_raw_famapp_email(date_dt=now_utc - timedelta(minutes=15))
+    ok, _ = svc._is_valid_fampay_credit_email(stale_mail, "669916217795", 19.0, order_created)
+    assert ok is False

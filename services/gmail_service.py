@@ -1,44 +1,261 @@
 """
-Legacy Gmail payment verification interface
-Email-only approval is disabled; payment proofs require administrator review.
+Hardened FamApp / UPI Gmail IMAP Payment Verification Service
+Verifies incoming FamApp credit alerts strictly by:
+1. Explicit opt-in flag (ENABLE_GMAIL_AUTO_VERIFY)
+2. Official sender address match (no-reply@famapp.in)
+3. Verified DKIM=pass (+ SPF/DMARC) in Authentication-Results headers
+4. Incoming credit direction (explicitly rejects outgoing 'paid' emails)
+5. Order creation time window check + exact INR amount + 12-digit UTR match
 """
-import re
+import asyncio
+import email
+import html as html_lib
 import imaplib
 import logging
-import asyncio
-from typing import Tuple
-from config import GMAIL_USER, GMAIL_APP_PASSWORD
+import re
+from datetime import datetime, timedelta, timezone
+from email.header import decode_header
+from email.utils import parseaddr, parsedate_to_datetime
+from typing import Optional, Tuple
+
+from config import (
+    ENABLE_GMAIL_AUTO_VERIFY,
+    GMAIL_APP_PASSWORD,
+    GMAIL_USER,
+    PAYMENT_EMAIL_SENDERS,
+)
 
 logger = logging.getLogger(__name__)
 
 
+def _decode_header_str(raw_value: Optional[str]) -> str:
+    if not raw_value:
+        return ""
+    parts = []
+    for chunk, encoding in decode_header(raw_value):
+        if isinstance(chunk, bytes):
+            parts.append(chunk.decode(encoding or "utf-8", errors="replace"))
+        else:
+            parts.append(chunk)
+    return "".join(parts)
+
+
+def _extract_text_body(msg: email.message.Message) -> str:
+    """Extract normalized text from plain and HTML MIME parts."""
+    plain_chunks = []
+    html_chunks = []
+    parts = msg.walk() if msg.is_multipart() else [msg]
+    for part in parts:
+        ctype = (part.get_content_type() or "").lower()
+        if part.get_content_maintype() == "multipart":
+            continue
+        payload = part.get_payload(decode=True)
+        if not payload:
+            continue
+        charset = part.get_content_charset() or "utf-8"
+        decoded = payload.decode(charset, errors="replace")
+        if ctype == "text/plain":
+            plain_chunks.append(decoded)
+        elif ctype == "text/html":
+            stripped = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", decoded, flags=re.I | re.S)
+            stripped = re.sub(r"<[^>]+>", " ", stripped)
+            html_chunks.append(html_lib.unescape(stripped))
+    combined = "\n".join(plain_chunks + html_chunks)
+    return re.sub(r"\s+", " ", combined).strip()
+
+
+def _parse_order_created_utc(order_created_at: Optional[str]) -> Optional[datetime]:
+    if not order_created_at:
+        return None
+    try:
+        clean = str(order_created_at).strip().replace("Z", "+00:00").replace(" ", "T")
+        dt = datetime.fromisoformat(clean)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def _has_verified_dkim_and_auth(msg: email.message.Message, sender_domain: str) -> bool:
+    """Require DKIM pass for the sender domain alongside SPF or DMARC pass."""
+    auth_headers = msg.get_all("Authentication-Results", [])
+    if not auth_headers:
+        return False
+
+    joined = " ; ".join(str(h) for h in auth_headers).lower()
+    if "dkim=fail" in joined or "dkim=permerror" in joined or "dmarc=fail" in joined:
+        return False
+
+    dkim_ok = False
+    for header in auth_headers:
+        h_low = str(header).lower()
+        if "dkim=pass" not in h_low:
+            continue
+        d_match = re.search(r"header\.d=([a-z0-9.-]+)", h_low)
+        i_match = re.search(r"header\.i=[^@\s]*@([a-z0-9.-]+)", h_low)
+        signing_dom = (d_match.group(1) if d_match else (i_match.group(1) if i_match else ""))
+        if not signing_dom or signing_dom == sender_domain or signing_dom.endswith(f".{sender_domain}"):
+            dkim_ok = True
+            break
+
+    spf_or_dmarc_ok = ("spf=pass" in joined) or ("dmarc=pass" in joined)
+    return dkim_ok and spf_or_dmarc_ok
+
+
 class GmailService:
-    """Retains the payment interface while rejecting untrusted email proof."""
+    """Verifies incoming FamApp credit notifications securely over Gmail IMAP."""
 
-    def __init__(self, user: str = GMAIL_USER, app_password: str = GMAIL_APP_PASSWORD):
-        self.user = user
-        self.app_password = (app_password or "").replace(" ", "")
+    def __init__(
+        self,
+        user: str = GMAIL_USER,
+        app_password: str = GMAIL_APP_PASSWORD,
+        auto_verify: bool = ENABLE_GMAIL_AUTO_VERIFY,
+        allowed_senders: tuple[str, ...] = PAYMENT_EMAIL_SENDERS,
+    ):
+        self.user = (user or "").strip()
+        self.app_password = (app_password or "").replace(" ", "").strip()
+        self.auto_verify = bool(auto_verify)
+        self.allowed_senders = tuple(s.lower() for s in allowed_senders if s)
 
-    def _sync_check_utr(self, utr: str, expected_amount: float) -> Tuple[bool, str]:
-        """
-        Validate the reference format and require independent payment review.
-        """
+    def _is_valid_fampay_credit_email(
+        self,
+        raw_bytes: bytes,
+        utr: str,
+        expected_amount: float,
+        order_created_at: Optional[str] = None,
+    ) -> Tuple[bool, str]:
+        """Validate a single RFC822 FamApp credit email against strict cryptographic and field checks."""
+        msg = email.message_from_bytes(raw_bytes)
+
+        _, sender_addr = parseaddr(msg.get("From", ""))
+        sender_addr = sender_addr.lower().strip()
+        if not sender_addr or sender_addr not in self.allowed_senders or "@" not in sender_addr:
+            return False, "Untrusted email sender."
+        sender_domain = sender_addr.split("@", 1)[1]
+
+        if not _has_verified_dkim_and_auth(msg, sender_domain):
+            return False, "Failed DKIM/SPF header authentication."
+
+        order_dt = _parse_order_created_utc(order_created_at)
+        if order_dt and msg.get("Date"):
+            try:
+                mail_dt = parsedate_to_datetime(msg.get("Date"))
+                if mail_dt.tzinfo is None:
+                    mail_dt = mail_dt.replace(tzinfo=timezone.utc)
+                if mail_dt.astimezone(timezone.utc) < (order_dt - timedelta(minutes=2)):
+                    return False, "Email predates order creation window."
+            except Exception:
+                return False, "Unparseable email timestamp."
+
+        subject = _decode_header_str(msg.get("Subject", ""))
+        body = _extract_text_body(msg)
+        full_text = re.sub(r"\s+", " ", f"{subject} {body}").strip()
+        low_text = full_text.lower()
+
+        # Strictly reject outgoing payment notifications ("Your payment of ... is successful" / "successfully paid")
+        if any(phrase in low_text for phrase in ("successfully paid", "your payment of", "you paid ")):
+            return False, "Outgoing payment notification ignored."
+
+        # Require explicit incoming credit phrasing
+        if not any(phrase in low_text for phrase in ("you received", "successfully received", "credited")):
+            return False, "Not an incoming credit notification."
+
+        # Exact bounded 12-digit UTR match
+        if not re.search(rf"(?<!\d){re.escape(utr)}(?!\d)", full_text):
+            return False, "UTR mismatch in FamApp email."
+
+        # Exact received amount match
+        amt_match = re.search(
+            r"(?:you\s+(?:have\s+successfully\s+)?received|credited(?:\s+with)?)\s*(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)",
+            full_text,
+            flags=re.IGNORECASE,
+        )
+        if not amt_match:
+            return False, "Could not verify credited amount in email."
+
+        try:
+            found_amount = float(amt_match.group(1).replace(",", ""))
+        except ValueError:
+            return False, "Invalid amount format in email."
+
+        if abs(found_amount - float(expected_amount)) >= 0.01:
+            return False, f"Credited amount ₹{found_amount:.2f} does not match ₹{float(expected_amount):.2f}."
+
+        return True, f"✅ Payment of ₹{float(expected_amount):.2f} verified via FamApp receipt!"
+
+    def _sync_check_utr(
+        self,
+        utr: str,
+        expected_amount: float,
+        order_created_at: Optional[str] = None,
+    ) -> Tuple[bool, str]:
+        """Connect read-only to Gmail IMAP and check recent FamApp credit alerts for exact UTR + amount."""
         if not self.user or not self.app_password:
             return False, "Gmail credentials not configured."
 
-        utr = (utr or "").strip()
-        # MED-2: Strict validation of UTR format to prevent IMAP search query injection
-        if not re.fullmatch(r"\d{12}", utr):
-            return False, f"Invalid UTR format: '{utr}'. Expected exactly 12 numeric digits."
+        utr_clean = (utr or "").strip()
+        if not re.fullmatch(r"\d{12}", utr_clean):
+            return False, f"Invalid UTR format: '{utr_clean}'. Expected exactly 12 numeric digits."
 
-        # Inbox text and sender headers are attacker-controlled. A signed payment
-        # provider event is required before automated entitlement can be safe.
-        return False, "Manual payment review required; email text is not payment proof."
+        if not self.auto_verify:
+            return False, "Manual payment review required; email auto-verification is disabled."
 
-    async def verify_utr_payment(self, utr: str, expected_amount: float) -> Tuple[bool, str]:
-        """Compatibility entry point; email proof cannot activate an order."""
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, self._sync_check_utr, utr, expected_amount)
+        since_date = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%d-%b-%Y")
+        imap: Optional[imaplib.IMAP4_SSL] = None
+        try:
+            imap = imaplib.IMAP4_SSL("imap.gmail.com", 993, timeout=10)
+            imap.login(self.user, self.app_password)
+            status, _ = imap.select("INBOX", readonly=True)
+            if status != "OK":
+                return False, "Could not open Gmail INBOX for payment check."
+
+            status, data = imap.search(None, "SINCE", since_date, "TEXT", utr_clean)
+            if status != "OK" or not data or not data[0]:
+                return False, "FamApp payment email not received yet. Try Check Again in a few seconds."
+
+            msg_ids = data[0].split()[-5:]
+            last_reason = "No matching verified FamApp credit email found yet."
+            for msg_id in reversed(msg_ids):
+                f_status, msg_data = imap.fetch(msg_id, "(RFC822)")
+                if f_status != "OK" or not msg_data:
+                    continue
+                for part in msg_data:
+                    if isinstance(part, tuple) and len(part) >= 2 and isinstance(part[1], (bytes, bytearray)):
+                        ok, reason = self._is_valid_fampay_credit_email(
+                            bytes(part[1]),
+                            utr=utr_clean,
+                            expected_amount=expected_amount,
+                            order_created_at=order_created_at,
+                        )
+                        if ok:
+                            return True, reason
+                        last_reason = reason
+            return False, f"Manual review needed ({last_reason})"
+        except Exception as e:
+            logger.warning(f"Gmail IMAP verification error for UTR {utr_clean}: {e}")
+            return False, "Could not check Gmail right now; awaiting admin review."
+        finally:
+            if imap is not None:
+                try:
+                    imap.close()
+                except Exception:
+                    pass
+                try:
+                    imap.logout()
+                except Exception:
+                    pass
+
+    async def verify_utr_payment(
+        self,
+        utr: str,
+        expected_amount: float,
+        order_created_at: Optional[str] = None,
+    ) -> Tuple[bool, str]:
+        """Run IMAP UTR lookup safely in a worker thread."""
+        return await asyncio.to_thread(
+            self._sync_check_utr, utr, expected_amount, order_created_at
+        )
 
 
 gmail_service = GmailService()

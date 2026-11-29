@@ -116,7 +116,9 @@ class PaymentService:
         await db.record_order_utr(order_id, utr_clean)
 
         expected_amount = float(order["amount_inr"])
-        verified, msg = await gmail_service.verify_utr_payment(utr_clean, expected_amount)
+        verified, msg = await gmail_service.verify_utr_payment(
+            utr_clean, expected_amount, order_created_at=order.get("created_at")
+        )
 
         if verified:
             # CRIT-2: Atomic claim inside exclusive transaction to prevent double-spending race conditions
