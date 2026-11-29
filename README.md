@@ -31,7 +31,7 @@ Detailed guides live in [`docs/`](docs/):
 | :--- | :--- |
 | **[💻 Installation & Deployment](docs/INSTALLATION.md)** | Arch, Ubuntu, macOS, Windows & Termux setup, `@BotFather`, `.env` configuration, and 24/7 `systemd` VPS setup |
 | **[📖 Features, Payments & Admin](docs/FEATURES_AND_PAYMENTS.md)** | YouTube Music/4K, Instagram & X original quality, FamPay UPI & queued Gmail auto-verification, referrals, coupons & `/admin` commands |
-| **[🛡️ Security, Testing & FAQs](docs/SECURITY_AND_FAQ.md)** | Payment anti-fraud/anti-spam rules, DKIM/SPF checks, security review logs, `pytest` guide (`219 passed`) & FAQs |
+| **[🛡️ Security, Testing & FAQs](docs/SECURITY_AND_FAQ.md)** | Payment anti-fraud/anti-spam rules, DKIM/SPF checks, security review logs, `pytest` guide (`228 passed`) & FAQs |
 | **[⚙️ Environment Template](.env.example)** | Ready-to-copy `.env` variables for tokens, FamPay UPI, Gmail IMAP verification, tiers & concurrency limits |
 
 ---
@@ -42,12 +42,14 @@ Send `/start` for a framed welcome card and a clean collapsible Quick Bar below 
 
 | Row | Buttons |
 | --- | --- |
+| **Page 1 — Primary** | ❤️ DONATE · 🎵 SEARCH SONG |
 | **Page 1 — Platforms** | ▶️ YOUTUBE · 📸 INSTAGRAM · 𝕏 X/Twitter |
-| **Page 1 — Actions** | 🎵 SEARCH SONG · ❤️ DONATE · ☰ MORE |
+| **Page 1 — Status & Menu** | 💎 STATUS · ☰ MORE |
 | **☰ MORE** | 🎁 INVITE & EARN · 🎟 REDEEM COUPON · 📜 HISTORY · ❔ HELP · ⚙️ ADMIN · 🏠 MAIN MENU |
 
 - **YouTube** opens Music/Audio and Video (`144p`–`2160p`) selection menus.
 - **Instagram & 𝕏** fetch original uploaded quality with zero downscaling or upscaling.
+- **💎 STATUS** (`/status` / `/plan`) displays your currently active VIP tier, daily HD quota & expiry.
 - **❤️ DONATE** (`/donate`) opens the `₹4+` INR UPI support QR flow.
 
 ---
@@ -95,9 +97,27 @@ cp .env.example .env   # Fill BOT_TOKEN, ADMIN_IDS, PAYMENT_UPI_ID, etc.
 python bot.py
 ```
 
-Run the test suite (`219 passed in 22.54s`):
+Run the test suite (`228 passed in 23.01s`):
 ```bash
 pytest tests/ -v
 ```
 
 👉 Full platform-specific steps, `systemd` services, `.env` options, security hardening details, and FAQs are in **[docs/](docs/)**.
+
+---
+
+## ❤️ Support Maintaining This Open-Source Project
+
+If this repository helps you or saves you time, you can support ongoing server, proxy, and open-source maintenance costs:
+
+### 🇮🇳 Inside India — UPI QR (FamPay / GPay / PhonePe / Paytm)
+
+<div align="center">
+  <img src="assets/donate_upi_qr.png" alt="Support via UPI QR (Inside India)" width="240" />
+</div>
+
+### 🌍 Outside India — Solana (`SOL`)
+
+```text
+AaBsnrCH31ScYcPbQnMtjy36eas2bjTheQDnPDzEWZq3
+```
