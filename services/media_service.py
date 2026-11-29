@@ -343,6 +343,23 @@ class MediaService:
                 f"Direct Own IP extraction encountered challenge/block for YouTube {url}: {e}."
             )
 
+        # 1b. If cookiefile was incomplete/stale (e.g. .youtube.com-only without .google.com auth), retry clean cookieless on Own IP
+        if is_yt and "cookiefile" in clean_opts:
+            try:
+                cookieless_opts = {k: v for k, v in clean_opts.items() if k != "cookiefile"}
+                with yt_dlp.YoutubeDL(cookieless_opts) as ydl:
+                    info = ydl.extract_info(url, download=False)
+                    fmts = [f for f in info.get("formats", []) if f.get("vcodec") != "none"]
+                    if len(fmts) > 0:
+                        metrics.record_timing("metadata", (time.perf_counter() - meta_start) * 1000.0)
+                        if vid_id and info.get("is_live") is not True and (info.get("live_status") or "").lower() not in ("is_live", "is_upcoming"):
+                            self._set_cached_raw_info(vid_id, info)
+                        return info
+            except Exception as cl_err:
+                logger.debug(f"Cookieless extraction fallback failed for {url}: {cl_err}")
+                if direct_error is None:
+                    direct_error = cl_err
+
         # Check if proxies are available
         proxies = youtube_proxy_manager.get_proxies()
         if not proxies:
@@ -586,8 +603,23 @@ class MediaService:
                 raise
             direct_error = e
             logger.warning(
-                f"Direct download failed for YouTube {url} ({e}). Checking proxy pool fallback..."
+                f"Direct download failed for YouTube {url} ({e}). Checking fallbacks..."
             )
+
+        # If cookiefile caused format/403 failure on Own IP, retry clean cookieless before proxies
+        if is_yt and "cookiefile" in local_opts:
+            try:
+                cookieless_opts = {k: v for k, v in local_opts.items() if k != "cookiefile"}
+                with yt_dlp.YoutubeDL(cookieless_opts) as ydl:
+                    ydl.download([url])
+                    if size_logger and size_logger.max_filesize_exceeded:
+                        raise MediaFileTooLargeError(_large_media_warning())
+                    metrics.record_timing("download", (time.perf_counter() - dl_start) * 1000.0)
+                    return
+            except Exception as cl_err:
+                if isinstance(cl_err, MediaFileTooLargeError) or "max-filesize" in str(cl_err).lower():
+                    raise MediaFileTooLargeError(_large_media_warning())
+                logger.debug(f"Cookieless download fallback failed for {url}: {cl_err}")
 
         proxies = youtube_proxy_manager.get_proxies()
         if not proxies:
