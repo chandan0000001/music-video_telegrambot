@@ -118,11 +118,12 @@ def _reply_keyboard(rows, placeholder):
 
 
 def get_home_reply_keyboard(is_admin: bool = False):
-    """Keep the primary menu compact (2 rows) with Donate prominently on page 1."""
+    """Donate-first layout: prominent donate CTA on row 1 for business priority."""
     return _reply_keyboard([
+        ["❤️ DONATE", "🎵 SEARCH SONG"],
         ["▶️ YOUTUBE", "📸 INSTAGRAM", "𝕏 X/Twitter"],
-        ["🎵 SEARCH SONG", "❤️ DONATE", "☰ MORE"],
-    ], "Choose a platform, search a song, or donate…")
+        ["☰ MORE"],
+    ], "Support us or search a song…")
 
 
 def get_more_reply_keyboard(is_admin: bool = False):

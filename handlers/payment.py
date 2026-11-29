@@ -288,13 +288,7 @@ async def cb_cancel_order(callback: CallbackQuery, state: FSMContext) -> None:
             await callback.answer("Order cancelled. Returned to video options.")
             return
 
-    # Clean cancel without dumping 15 inline buttons over the chat
-    if callback.message:
-        from keyboards.main_menu import get_home_reply_keyboard
-        await callback.message.answer(
-            text="❌ Order cancelled. Choose an option below or paste any link.",
-            reply_markup=get_home_reply_keyboard(is_admin),
-        )
+    # Clean cancel: short confirmation only, no duplicate welcome card overlay
     await callback.answer("Order cancelled.")
 
 

@@ -9,10 +9,11 @@ from keyboards.main_menu import get_home_reply_keyboard, get_main_menu_keyboard,
 
 def test_persistent_keyboard_layout():
     keyboard = get_home_reply_keyboard()
-    assert [b.text for b in keyboard.keyboard[0]] == ["▶️ YOUTUBE", "📸 INSTAGRAM", "𝕏 X/Twitter"]
-    assert [b.text for b in keyboard.keyboard[1]] == ["🎵 SEARCH SONG", "❤️ DONATE", "☰ MORE"]
+    assert [b.text for b in keyboard.keyboard[0]] == ["❤️ DONATE", "🎵 SEARCH SONG"]
+    assert [b.text for b in keyboard.keyboard[1]] == ["▶️ YOUTUBE", "📸 INSTAGRAM", "𝕏 X/Twitter"]
+    assert [b.text for b in keyboard.keyboard[2]] == ["☰ MORE"]
     assert not keyboard.is_persistent and not keyboard.one_time_keyboard
-    assert [len(row) for row in keyboard.keyboard] == [3, 3]
+    assert [len(row) for row in keyboard.keyboard] == [2, 3, 1]
     assert all(button.text in HOME_ACTIONS for row in keyboard.keyboard for button in row)
     assert all(button.text != '⚙️ ADMIN' for row in keyboard.keyboard for button in row)
 
@@ -44,7 +45,7 @@ async def test_reply_button_routes_command_without_label_as_query(label, target,
 async def test_more_and_main_menu_replace_keyboard_and_clear_input_state():
     bot = Bot(token='123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi')
     state = AsyncMock()
-    for label, expected_rows in [('☰ MORE', [2, 2, 1]), ('🏠 MAIN MENU', [3, 3])]:
+    for label, expected_rows in [('☰ MORE', [2, 2, 1]), ('🏠 MAIN MENU', [2, 3, 1])]:
         message = Message(message_id=1, date=datetime.now(timezone.utc),
                           chat=Chat(id=123, type='private'),
                           from_user=User(id=123, first_name='Test', is_bot=False),
@@ -59,8 +60,8 @@ async def test_more_and_main_menu_replace_keyboard_and_clear_input_state():
                 assert '🙈 HIDE BAR' not in labels
                 assert keyboard.keyboard[-1][0].text == '🏠 MAIN MENU'
             else:
-                assert keyboard.keyboard[1] and [b.text for b in keyboard.keyboard[1]] == [
-                    '🎵 SEARCH SONG', '❤️ DONATE', '☰ MORE'
+                assert keyboard.keyboard[0] and [b.text for b in keyboard.keyboard[0]] == [
+                    '❤️ DONATE', '🎵 SEARCH SONG'
                 ]
     assert state.clear.await_count == 2
     await bot.session.close()
@@ -94,8 +95,8 @@ async def test_start_shows_collapsible_quick_bar_only_and_cancel_stays_clean(tmp
         markup = answer.await_args.kwargs["reply_markup"]
         assert isinstance(markup, ReplyKeyboardMarkup)
         assert not markup.is_persistent
-        assert [b.text for b in markup.keyboard[0]] == ["▶️ YOUTUBE", "📸 INSTAGRAM", "𝕏 X/Twitter"]
-        assert [b.text for b in markup.keyboard[1]] == ["🎵 SEARCH SONG", "❤️ DONATE", "☰ MORE"]
+        assert [b.text for b in markup.keyboard[0]] == ["❤️ DONATE", "🎵 SEARCH SONG"]
+        assert [b.text for b in markup.keyboard[1]] == ["▶️ YOUTUBE", "📸 INSTAGRAM", "𝕏 X/Twitter"]
 
     # Cancelling inline menu or order returns Quick Bar cleanly without 15-button inline clutter
     cb_cancel = MagicMock()
@@ -119,7 +120,8 @@ async def test_start_shows_collapsible_quick_bar_only_and_cancel_stays_clean(tmp
     with patch("handlers.payment.db", test_db):
         await cb_cancel_order(cb_ord, state)
     cb_ord.message.delete.assert_awaited_once()
-    assert isinstance(cb_ord.message.answer.await_args.kwargs["reply_markup"], ReplyKeyboardMarkup)
+    # Donation cancel: clean callback answer only, no overlay message
+    cb_ord.answer.assert_awaited_once()
 
     # menu:main returns clean collapsible Quick Bar
     cb_main = MagicMock()
@@ -135,7 +137,7 @@ async def test_start_shows_collapsible_quick_bar_only_and_cancel_stays_clean(tmp
 
 def test_admin_tools_only_on_more_page():
     from keyboards.main_menu import get_more_reply_keyboard
-    assert len(get_home_reply_keyboard(True).keyboard) == 2
+    assert len(get_home_reply_keyboard(True).keyboard) == 3
     user_labels = [b.text for row in get_more_reply_keyboard().keyboard for b in row]
     admin_labels = [b.text for row in get_more_reply_keyboard(True).keyboard for b in row]
     assert '⚙️ ADMIN' not in user_labels
