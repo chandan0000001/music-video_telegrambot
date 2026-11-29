@@ -133,6 +133,12 @@ CREATE TABLE IF NOT EXISTS fsm_states (
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 12. Persistent Payment Anti-Abuse Bans (Survives restarts)
+CREATE TABLE IF NOT EXISTS payment_bans (
+    telegram_id INTEGER PRIMARY KEY,
+    ban_until REAL NOT NULL
+);
+
 -- Initialize singleton statistics row if not exists
 INSERT OR IGNORE INTO bot_statistics (id, total_users, total_searches, total_successful_downloads, total_failed_downloads)
 VALUES (1, 0, 0, 0, 0);

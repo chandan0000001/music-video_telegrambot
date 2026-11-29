@@ -299,21 +299,27 @@ class DownloadQueueManager:
     async def _queue_loop(self) -> None:
         """Event-driven background loop updating waiting users' queue positions smoothly."""
         while True:
-            await self._waiters_event.wait()
-            await asyncio.sleep(2.0)
-            async with self._lock:
-                self._sort_queue()
-                items_snapshot = [q for q in self._waiting_queue if not q.is_cancelled]
-                active_count = self._active_downloads
-                if not items_snapshot:
-                    self._waiters_event.clear()
-                    continue
+            try:
+                await self._waiters_event.wait()
+                await asyncio.sleep(2.0)
+                async with self._lock:
+                    self._sort_queue()
+                    items_snapshot = [q for q in self._waiting_queue if not q.is_cancelled]
+                    active_count = self._active_downloads
+                    if not items_snapshot:
+                        self._waiters_event.clear()
+                        continue
 
-            for idx, item in enumerate(items_snapshot):
-                if item.is_cancelled:
-                    continue
-                pos = idx + 1
-                await self._render_queue_message(item, pos, active_count)
+                for idx, item in enumerate(items_snapshot):
+                    if item.is_cancelled:
+                        continue
+                    pos = idx + 1
+                    await self._render_queue_message(item, pos, active_count)
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.exception(f"Unexpected error in download queue loop: {e}")
+                await asyncio.sleep(2.0)
 
     async def _render_queue_message(self, item: QueueItem, position: int, active_count: int = MAX_GLOBAL_DOWNLOADS) -> None:
         if item.is_cancelled:

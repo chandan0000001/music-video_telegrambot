@@ -207,9 +207,12 @@ TEMP_DIR.mkdir(parents=True, exist_ok=True)
 LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
 # Media Processing & Limits
-# Configured via MAX_UPLOAD_SIZE_MB from environment (.env). Default: 2000 MB (2 GB).
+# Configured via MAX_UPLOAD_SIZE_MB / MAX_DOWNLOAD_SIZE_MB from environment (.env).
+# Default download cap: 1980 MB (~1.98 GB) to reject near-2GB videos before wasting bandwidth/disk.
 MAX_UPLOAD_SIZE_MB: int = max(1, _safe_int(os.getenv("MAX_UPLOAD_SIZE_MB"), 2000))
 MAX_UPLOAD_SIZE_BYTES: int = MAX_UPLOAD_SIZE_MB * 1024 * 1024
+MAX_DOWNLOAD_SIZE_MB: int = max(1, _safe_int(os.getenv("MAX_DOWNLOAD_SIZE_MB"), 1980))
+MAX_DOWNLOAD_SIZE_BYTES: int = MAX_DOWNLOAD_SIZE_MB * 1024 * 1024
 
 # Optional: Global Proxy for yt-dlp
 YTDLP_PROXY: Optional[str] = os.getenv("YTDLP_PROXY")

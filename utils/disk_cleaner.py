@@ -236,11 +236,13 @@ def get_user_disk_usage(user_id: int, temp_dir: Optional[Path] = None) -> int:
 
 
 async def periodic_disk_cleaner_task(interval: float = CLEANUP_INTERVAL_SECONDS) -> None:
-    """Background asyncio task that runs periodically to keep disk space free."""
+    """Background asyncio task that runs periodically to keep disk space free and caches pruned."""
     while True:
         try:
             await asyncio.sleep(interval)
             await purge_stale_temp_files_async()
+            from utils.rate_limiter import prune_rate_limiter_caches
+            prune_rate_limiter_caches()
         except asyncio.CancelledError:
             break
         except Exception as e:

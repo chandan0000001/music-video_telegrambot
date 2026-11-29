@@ -1317,6 +1317,52 @@ class Database:
             "current_cycle_progress": total_invited % 3
         }
 
+    # ------------------------------------------------------------------
+    # Persistent Payment Anti-Abuse Cooldowns
+    # ------------------------------------------------------------------
+
+    async def set_payment_ban(self, telegram_id: int, ban_until: float) -> None:
+        """Persist a temporary payment cooldown timestamp across bot restarts."""
+        async with self._get_connection() as conn:
+            await conn.execute(
+                """
+                INSERT INTO payment_bans (telegram_id, ban_until)
+                VALUES (?, ?)
+                ON CONFLICT(telegram_id) DO UPDATE SET ban_until = excluded.ban_until
+                """,
+                (telegram_id, float(ban_until)),
+            )
+            await conn.commit()
+
+    async def get_payment_ban(self, telegram_id: int) -> float:
+        """Return persisted payment ban expiry timestamp (epoch seconds) or 0.0 if inactive."""
+        async with self._get_connection() as conn:
+            cursor = await conn.execute(
+                "SELECT ban_until FROM payment_bans WHERE telegram_id = ?",
+                (telegram_id,),
+            )
+            row = await cursor.fetchone()
+            if not row:
+                return 0.0
+            ban_until = float(row["ban_until"] or 0.0)
+            if ban_until <= time.time():
+                await conn.execute(
+                    "DELETE FROM payment_bans WHERE telegram_id = ?",
+                    (telegram_id,),
+                )
+                await conn.commit()
+                return 0.0
+            return ban_until
+
+    async def clear_payment_ban(self, telegram_id: int) -> None:
+        """Remove any persisted payment cooldown for user after valid verification."""
+        async with self._get_connection() as conn:
+            await conn.execute(
+                "DELETE FROM payment_bans WHERE telegram_id = ?",
+                (telegram_id,),
+            )
+            await conn.commit()
+
 
 # Default singleton instance
 db = Database()

@@ -401,7 +401,12 @@ async def execute_video_download_pipeline(
             await _refund_quota_if_needed()
             await vanish_download_animation(anim_msg)
             await db.update_download_status(download_id, "failed")
-            if err and ("access restricted" in err.lower() or "access notice" in err.lower()):
+            if err and (
+                "access restricted" in err.lower()
+                or "access notice" in err.lower()
+                or "coming soon" in err.lower()
+                or "file too large" in err.lower()
+            ):
                 await status_msg.edit_text(
                     err,
                     reply_markup=get_back_to_main_keyboard(),

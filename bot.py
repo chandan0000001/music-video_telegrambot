@@ -152,6 +152,7 @@ async def main() -> None:
     # Register Middlewares
     dp.message.outer_middleware(ThrottlingMiddleware())
     dp.callback_query.outer_middleware(ThrottlingMiddleware())
+    dp.inline_query.outer_middleware(ThrottlingMiddleware())
 
     # Register Handlers
     root_router = setup_routers()

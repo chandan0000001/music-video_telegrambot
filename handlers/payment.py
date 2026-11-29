@@ -194,10 +194,10 @@ async def cb_prompt_utr_submission(callback: CallbackQuery, state: FSMContext) -
         return
     order_id = parts[1]
     order = await db.get_order(order_id)
-    if not order or order.get("telegram_id") != callback.from_user.id:
+    if not order or not callback.from_user or order.get("telegram_id") != callback.from_user.id:
         await callback.answer("This order is unavailable for your account.", show_alert=True)
         return
-    if not order or db.is_order_expired(order):
+    if db.is_order_expired(order):
         await callback.answer("❌ This order has expired. Please select a plan again.", show_alert=True)
         return
 
@@ -232,7 +232,7 @@ async def cb_cancel_order(callback: CallbackQuery, state: FSMContext) -> None:
     parts = callback.data.split(":")
     order_id = parts[1] if len(parts) > 1 else ""
     order = await db.get_order(order_id) if order_id else None
-    if not order or order.get("telegram_id") != callback.from_user.id:
+    if not order or not callback.from_user or order.get("telegram_id") != callback.from_user.id:
         await callback.answer("This order is unavailable for your account.", show_alert=True)
         return
     await state.clear()
@@ -433,11 +433,8 @@ async def cb_recheck_utr(callback: CallbackQuery, state: FSMContext) -> None:
     utr = parts[2]
 
     order = await db.get_order(order_id)
-    if not order or order.get("telegram_id") != callback.from_user.id:
+    if not order or not callback.from_user or order.get("telegram_id") != callback.from_user.id:
         await callback.answer("This order is unavailable for your account.", show_alert=True)
-        return
-    if not order:
-        await callback.answer("Order not found.", show_alert=True)
         return
 
     # If the order is ALREADY marked as paid (e.g. approved by Admin), deliver only if not already fulfilled!

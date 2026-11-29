@@ -16,6 +16,8 @@ import aiohttp
 from config import (
     TEMP_DIR,
     MAX_DURATION_SECONDS,
+    MAX_DOWNLOAD_SIZE_BYTES,
+    MAX_DOWNLOAD_SIZE_MB,
     MAX_UPLOAD_SIZE_BYTES,
     MAX_UPLOAD_SIZE_MB,
     SUPPORTED_AUDIO_FORMATS,
@@ -47,6 +49,42 @@ STANDARD_TIER_WIDTHS: Dict[int, int] = {
     1440: 2560,
     2160: 3840
 }
+
+
+class MediaFileTooLargeError(Exception):
+    """Raised when a target media stream exceeds the configured safe download cap."""
+
+
+def _large_media_warning() -> str:
+    """User-facing warning when a file exceeds the safe pre-2GB download cap."""
+    cap_gb = MAX_DOWNLOAD_SIZE_MB / 1000.0
+    return (
+        f"⚠️ <b>File Too Large (Over {cap_gb:.2f} GB)</b>\n\n"
+        f"We can't download this now — support for videos larger than <b>{cap_gb:.2f} GB</b> will be coming soon!"
+    )
+
+
+class _YdlSizeAbortLogger:
+    """Silences yt-dlp screen output while capturing max-filesize aborts."""
+
+    def __init__(self) -> None:
+        self.max_filesize_exceeded = False
+
+    def _inspect(self, msg: Any) -> None:
+        if "max-filesize" in str(msg).lower():
+            self.max_filesize_exceeded = True
+
+    def debug(self, msg: Any) -> None:
+        self._inspect(msg)
+
+    def info(self, msg: Any) -> None:
+        self._inspect(msg)
+
+    def warning(self, msg: Any) -> None:
+        self._inspect(msg)
+
+    def error(self, msg: Any) -> None:
+        self._inspect(msg)
 
 
 def _notify_status(status_callback: Optional[Any], text: str, loop: Optional[asyncio.AbstractEventLoop] = None) -> None:
@@ -98,6 +136,58 @@ class MediaService:
             oldest_key = min(self._raw_info_cache, key=lambda k: self._raw_info_cache[k][0])
             self._raw_info_cache.pop(oldest_key, None)
         self._raw_info_cache[video_id] = (time.monotonic(), raw_info)
+
+    @staticmethod
+    def _make_size_progress_hook(tracker: Optional[Any] = None):
+        """Wrap optional progress tracker with an early max-filesize abort guard."""
+        def _hook(d: Dict[str, Any]) -> None:
+            if tracker and hasattr(tracker, "ytdlp_hook"):
+                tracker.ytdlp_hook(d)
+            if d.get("status") == "downloading":
+                total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+                if total and total > MAX_DOWNLOAD_SIZE_BYTES:
+                    raise MediaFileTooLargeError(_large_media_warning())
+        return _hook
+
+    def _estimate_exceeds_download_limit(self, video_url: str, resolution: str) -> bool:
+        """Fast pre-flight check against cached metadata when exact/approx stream sizes exceed cap."""
+        vid_id = extract_youtube_id(video_url) or ""
+        raw_info = self._get_cached_raw_info(vid_id) if vid_id else None
+        if not raw_info:
+            return False
+
+        try:
+            height_val = int(resolution.replace("p", ""))
+        except ValueError:
+            return False
+
+        tiers = [144, 240, 360, 480, 720, 1080, 1440, 2160]
+        prev_h = max((t for t in tiers if t < height_val), default=0)
+
+        formats = raw_info.get("formats") or []
+        audio_sizes = [
+            int(f.get("filesize") or f.get("filesize_approx") or 0)
+            for f in formats
+            if f.get("vcodec") == "none" and f.get("acodec") not in (None, "none")
+            and (f.get("filesize") or f.get("filesize_approx") or 0) > 0
+        ]
+        min_audio = min(audio_sizes) if audio_sizes else 0
+
+        band_totals: list[int] = []
+        for f in formats:
+            if not f.get("vcodec") or f.get("vcodec") == "none":
+                continue
+            h = f.get("height") or 0
+            if not (prev_h < h <= height_val):
+                continue
+            v_size = int(f.get("filesize") or f.get("filesize_approx") or 0)
+            if v_size <= 0:
+                continue
+            has_audio = f.get("acodec") not in (None, "none")
+            band_totals.append(v_size if has_audio else v_size + min_audio)
+
+        # Reject pre-flight only when known candidate streams in the requested tier all exceed cap.
+        return bool(band_totals) and min(band_totals) > MAX_DOWNLOAD_SIZE_BYTES
 
     def _get_job_dir(self) -> Path:
         """Create a dedicated unique temporary folder for a download job."""
@@ -440,12 +530,20 @@ class MediaService:
         metrics.incr("downloads")
         dl_start = time.perf_counter()
         direct_error = None
+        local_opts = dict(ydl_opts)
+        size_logger = _YdlSizeAbortLogger() if ("max_filesize" in local_opts and "logger" not in local_opts) else None
+        if size_logger is not None:
+            local_opts["logger"] = size_logger
         try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            with yt_dlp.YoutubeDL(local_opts) as ydl:
                 ydl.download([url])
+                if size_logger and size_logger.max_filesize_exceeded:
+                    raise MediaFileTooLargeError(_large_media_warning())
                 metrics.record_timing("download", (time.perf_counter() - dl_start) * 1000.0)
                 return
         except Exception as e:
+            if isinstance(e, MediaFileTooLargeError) or "max-filesize" in str(e).lower():
+                raise MediaFileTooLargeError(_large_media_warning())
             if not is_yt or not youtube_proxy_manager.is_retryable_error(e):
                 raise
             direct_error = e
@@ -498,12 +596,19 @@ class MediaService:
                 direct_opts = dict(ydl_opts)
                 direct_opts["proxy"] = ""
                 direct_opts["socket_timeout"] = 30
+                step_logger = _YdlSizeAbortLogger() if ("max_filesize" in direct_opts and "logger" not in direct_opts) else None
+                if step_logger is not None:
+                    direct_opts["logger"] = step_logger
                 try:
                     logger.info("Directly streaming media from googlevideo.com (bypassing proxy for 0-quota consumption)...")
                     with yt_dlp.YoutubeDL(direct_opts) as ydl_direct:
                         ydl_direct.process_ie_result(info_dict, download=True)
+                        if step_logger and step_logger.max_filesize_exceeded:
+                            raise MediaFileTooLargeError(_large_media_warning())
                         return
                 except Exception as direct_err:
+                    if isinstance(direct_err, MediaFileTooLargeError) or "max-filesize" in str(direct_err).lower():
+                        raise MediaFileTooLargeError(_large_media_warning())
                     logger.warning(
                         f"Direct stream download failed ({direct_err}). Falling back to proxy tunnel for download..."
                     )
@@ -511,10 +616,17 @@ class MediaService:
                     proxy_opts = dict(ydl_opts)
                     proxy_opts["proxy"] = proxy
                     proxy_opts["socket_timeout"] = 30
+                    proxy_logger = _YdlSizeAbortLogger() if ("max_filesize" in proxy_opts and "logger" not in proxy_opts) else None
+                    if proxy_logger is not None:
+                        proxy_opts["logger"] = proxy_logger
                     with yt_dlp.YoutubeDL(proxy_opts) as ydl_proxy_stream:
                         ydl_proxy_stream.process_ie_result(info_dict, download=True)
+                        if proxy_logger and proxy_logger.max_filesize_exceeded:
+                            raise MediaFileTooLargeError(_large_media_warning())
                         return
             except Exception as pe:
+                if isinstance(pe, MediaFileTooLargeError) or "max-filesize" in str(pe).lower():
+                    raise MediaFileTooLargeError(_large_media_warning())
                 last_dl_error = pe
                 err_str = str(pe).lower()
                 if "402" in err_str or "bandwidthlimit" in err_str or "payment required" in err_str:
@@ -551,12 +663,13 @@ class MediaService:
         job_dir = job_dir or self._get_job_dir()
         output_format = output_format.lower()
 
-        # yt-dlp options for best audio with universal fallback
+        # yt-dlp options for best audio with universal fallback and explicit max_filesize cap
         download_template = str(job_dir / "input_audio.%(ext)s")
         ydl_opts: Dict[str, Any] = {
             **self._get_common_ydl_opts(with_cookies=True),
             "format": "bestaudio/best/b",
             "outtmpl": download_template,
+            "max_filesize": MAX_DOWNLOAD_SIZE_BYTES,
             "quiet": True,
             "no_warnings": True,
             "socket_timeout": 30,
@@ -567,9 +680,8 @@ class MediaService:
             "fragment_retries": 10,
             "file_access_retries": 5,
             "nocheckcertificate": False,
+            "progress_hooks": [self._make_size_progress_hook(tracker)],
         }
-        if tracker and hasattr(tracker, "ytdlp_hook"):
-            ydl_opts["progress_hooks"] = [tracker.ytdlp_hook]
 
         self._apply_turbo_downloader(ydl_opts)
 
@@ -582,6 +694,8 @@ class MediaService:
                 await asyncio.to_thread(self._sync_download, ydl_opts, video_url, status_callback, loop)
                 download_success = True
                 break
+            except MediaFileTooLargeError:
+                return False, None, _large_media_warning(), job_dir
             except Exception as e:
                 last_error = str(e)
                 logger.warning(f"Audio download attempt {attempt} failed for {video_url}: {e}")
@@ -621,6 +735,8 @@ class MediaService:
             return False, None, "FFmpeg audio conversion failed.", job_dir
 
         file_size = output_file.stat().st_size
+        if file_size > MAX_DOWNLOAD_SIZE_BYTES:
+            return False, None, _large_media_warning(), job_dir
         if file_size > MAX_UPLOAD_SIZE_BYTES:
             size_mb = file_size / (1024 * 1024)
             return (
@@ -686,6 +802,9 @@ class MediaService:
         The caller is responsible for cleaning up job_dir after delivery.
         """
         job_dir = job_dir or self._get_job_dir()
+        if self._estimate_exceeds_download_limit(video_url, resolution):
+            return False, None, _large_media_warning(), job_dir
+
         height_val = int(resolution.replace("p", ""))
         width_val = STANDARD_TIER_WIDTHS.get(height_val, int(height_val * 16 / 9))
 
@@ -716,6 +835,7 @@ class MediaService:
             **self._get_common_ydl_opts(with_cookies=True),
             "format": format_selector,
             "outtmpl": download_template,
+            "max_filesize": MAX_DOWNLOAD_SIZE_BYTES,
             "quiet": True,
             "no_warnings": True,
             "socket_timeout": 30,
@@ -727,9 +847,8 @@ class MediaService:
             "fragment_retries": 10,
             "file_access_retries": 5,
             "nocheckcertificate": False,
+            "progress_hooks": [self._make_size_progress_hook(tracker)],
         }
-        if tracker and hasattr(tracker, "ytdlp_hook"):
-            ydl_opts["progress_hooks"] = [tracker.ytdlp_hook]
 
         self._apply_turbo_downloader(ydl_opts)
 
@@ -742,6 +861,8 @@ class MediaService:
                 await asyncio.to_thread(self._sync_download, ydl_opts, video_url, status_callback, loop)
                 download_success = True
                 break
+            except MediaFileTooLargeError:
+                return False, None, _large_media_warning(), job_dir
             except Exception as e:
                 last_error = str(e)
                 logger.warning(f"Video download attempt {attempt} failed for {video_url} at {resolution}: {e}")
@@ -795,7 +916,9 @@ class MediaService:
 
         file_size = target_file.stat().st_size
 
-        # Validate strictly against configured MAX_UPLOAD_SIZE_MB (from env, e.g. 2000 MB)
+        # Reject files exceeding the configured pre-2GB download cap or hard Telegram upload cap
+        if file_size > MAX_DOWNLOAD_SIZE_BYTES:
+            return False, None, _large_media_warning(), job_dir
         if file_size > MAX_UPLOAD_SIZE_BYTES:
             size_mb = file_size / (1024 * 1024)
             return (
