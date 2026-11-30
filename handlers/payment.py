@@ -44,6 +44,65 @@ from utils.progress import send_vanishing_message
 logger = logging.getLogger(__name__)
 router = Router(name="payment_router")
 
+_ORDER_UI_MAX_TRACKED = 500
+_order_ui_messages: dict[str, dict[str, list[tuple[int, int]]]] = {}
+
+
+def _track_order_ui_message(order_id: str, chat_id: Optional[int], message_id: Optional[int], kind: str = "qr") -> None:
+    """Track payment QR and UTR prompt messages so they vanish cleanly on submission, approval, or closure."""
+    if not order_id or not chat_id or not message_id:
+        return
+    if order_id not in _order_ui_messages and len(_order_ui_messages) >= _ORDER_UI_MAX_TRACKED:
+        oldest_key = next(iter(_order_ui_messages))
+        _order_ui_messages.pop(oldest_key, None)
+    entry = _order_ui_messages.setdefault(order_id, {"qr": [], "prompt": []})
+    bucket = entry.setdefault(kind, [])
+    pair = (int(chat_id), int(message_id))
+    if pair not in bucket:
+        bucket.append(pair)
+
+
+async def _delete_message_pairs(bot, pairs: list[tuple[int, int]]) -> None:
+    if not bot or not pairs:
+        return
+    for chat_id, msg_id in pairs:
+        try:
+            await bot.delete_message(chat_id=chat_id, message_id=msg_id)
+        except Exception:
+            pass
+
+
+async def _cleanup_order_ui_messages(bot, order_id: str, kinds: tuple[str, ...] = ("qr", "prompt")) -> None:
+    """Delete tracked QR and/or UTR prompt messages for an order."""
+    entry = _order_ui_messages.get(order_id)
+    if not entry:
+        return
+    pairs: list[tuple[int, int]] = []
+    for k in kinds:
+        pairs.extend(entry.pop(k, []))
+    if not entry.get("qr") and not entry.get("prompt"):
+        _order_ui_messages.pop(order_id, None)
+    await _delete_message_pairs(bot, pairs)
+
+
+async def _retire_stale_callback_message(callback: CallbackQuery) -> None:
+    """Delete a stale QR photo / UTR prompt or strip inline buttons from an inactive order message."""
+    msg = callback.message
+    if not msg:
+        return
+    is_photo = bool(getattr(msg, "photo", None))
+    msg_text = getattr(msg, "text", "") or ""
+    if is_photo or "Enter 12-Digit UPI UTR" in msg_text:
+        try:
+            await msg.delete()
+            return
+        except Exception:
+            pass
+    try:
+        await msg.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+
 
 def format_plan_name(order_type: str, quality: str = "720p") -> str:
     """Format human-readable plan name."""
@@ -173,6 +232,7 @@ async def cb_select_payment_plan(callback: CallbackQuery) -> None:
             reply_markup=get_payment_qr_keyboard(order_id, upi_uri),
             parse_mode="Markdown"
         )
+        _track_order_ui_message(order_id, callback.message.chat.id, qr_msg.message_id, kind="qr")
         await selection_session_manager.register_session(
             bot=callback.bot,
             user_id=user_id,
@@ -184,13 +244,27 @@ async def cb_select_payment_plan(callback: CallbackQuery) -> None:
         )
 
 
+async def _close_inactive_order_callback(
+    callback: CallbackQuery,
+    state: FSMContext,
+    order_id: str,
+    alert_text: str,
+    show_alert: bool = True,
+) -> None:
+    """Clear state/session, vanish stale QR/prompt messages, and alert the user."""
+    from utils.selection_session import selection_session_manager
+
+    user_id = callback.from_user.id if callback.from_user else 0
+    await state.clear()
+    selection_session_manager.clear_session(user_id)
+    await _cleanup_order_ui_messages(callback.bot, order_id)
+    await _retire_stale_callback_message(callback)
+    await callback.answer(alert_text, show_alert=show_alert)
+
+
 @router.callback_query(F.data.startswith("submit_utr:"))
 async def cb_prompt_utr_submission(callback: CallbackQuery, state: FSMContext) -> None:
-    """Prompt user to input 12-digit UTR number."""
-    from utils.selection_session import selection_session_manager
-    if not await selection_session_manager.enforce_session_validity(callback):
-        return
-
+    """Prompt user to input 12-digit UTR number only while order is strictly pending and unexpired."""
     parts = await parse_callback(callback, "submit_utr", 2)
     if parts is None:
         return
@@ -199,9 +273,31 @@ async def cb_prompt_utr_submission(callback: CallbackQuery, state: FSMContext) -
     if not order or not callback.from_user or order.get("telegram_id") != callback.from_user.id:
         await callback.answer("This order is unavailable for your account.", show_alert=True)
         return
-    if db.is_order_expired(order):
-        await callback.answer("❌ This order has expired. Please select a plan again.", show_alert=True)
+
+    status = order.get("status")
+    if status == "paid":
+        await _close_inactive_order_callback(
+            callback, state, order_id, "✅ This order has already been paid and completed."
+        )
         return
+
+    if db.is_order_expired(order) or status != "pending":
+        if status == "pending":
+            await db.mark_order_expired(order_id)
+        await _close_inactive_order_callback(
+            callback, state, order_id, "❌ This QR / order is no longer valid. Please generate a new QR."
+        )
+        return
+
+    # Replace any previously open UTR input prompt cleanly so duplicates don't stack
+    await _cleanup_order_ui_messages(callback.bot, order_id, kinds=("prompt",))
+
+    if callback.message:
+        if getattr(callback.message, "photo", None):
+            _track_order_ui_message(order_id, callback.message.chat.id, callback.message.message_id, kind="qr")
+        else:
+            # User tapped 'Re-enter UTR' on an earlier review card; clean it once the new UTR is submitted
+            _track_order_ui_message(order_id, callback.message.chat.id, callback.message.message_id, kind="prompt")
 
     await state.set_state(UserStates.waiting_for_utr)
     await state.update_data(order_id=order_id)
@@ -218,39 +314,44 @@ async def cb_prompt_utr_submission(callback: CallbackQuery, state: FSMContext) -
             reply_markup=get_utr_input_keyboard(order_id),
             parse_mode="Markdown"
         )
-        user_id = callback.from_user.id if callback.from_user else 0
-        await selection_session_manager.register_session(
-            bot=callback.bot,
-            user_id=user_id,
-            chat_id=callback.message.chat.id,
-            message_id=prompt_msg.message_id
-        )
+        _track_order_ui_message(order_id, callback.message.chat.id, prompt_msg.message_id, kind="prompt")
     await callback.answer()
 
 
 @router.callback_query(F.data.startswith("cancel_order:"))
 async def cb_cancel_order(callback: CallbackQuery, state: FSMContext) -> None:
-    """Cancel pending payment order and cleanly return back to video options or main menu."""
+    """Cancel pending payment order, remove QR/prompt UI, and return cleanly."""
     parts = callback.data.split(":")
     order_id = parts[1] if len(parts) > 1 else ""
     order = await db.get_order(order_id) if order_id else None
     if not order or not callback.from_user or order.get("telegram_id") != callback.from_user.id:
         await callback.answer("This order is unavailable for your account.", show_alert=True)
         return
-    await state.clear()
-
-    # Cancel pending order in database (HIGH-5)
-    if order and order.get("status") == "pending":
-        await db.cancel_order(order_id)
 
     user = callback.from_user
     user_id = user.id if user else 0
-    from utils.selection_session import selection_session_manager
-    selection_session_manager.clear_session(user_id)
-    user_id = user.id if user else 0
     is_admin = user_id in ADMIN_IDS
+    from utils.selection_session import selection_session_manager
 
-    # Cleanly remove the QR code photo message
+    status = order.get("status")
+    if status == "paid":
+        await _close_inactive_order_callback(
+            callback, state, order_id, "✅ This order is already paid and cannot be cancelled."
+        )
+        return
+
+    if status != "pending":
+        await _close_inactive_order_callback(
+            callback, state, order_id, "ℹ️ This order is already closed.", show_alert=False
+        )
+        return
+
+    await state.clear()
+    await db.cancel_order(order_id)
+    selection_session_manager.clear_session(user_id)
+
+    # Cleanly remove BOTH QR photo and any open UTR prompt messages
+    await _cleanup_order_ui_messages(callback.bot, order_id)
     if callback.message:
         try:
             await callback.message.delete()
@@ -266,7 +367,7 @@ async def cb_cancel_order(callback: CallbackQuery, state: FSMContext) -> None:
             sub = await db.get_user_subscription(user_id)
             has_active_sub = bool(sub and sub.get("is_active") and sub.get("today_remaining", 0) > 0)
             admin_banner = "👑 **Admin Access:** All resolutions unlocked (Free & Unlimited)\n" if is_admin else (
-                f"⚡ **VIP Pass Active ({sub['plan_tier'].capitalize()}):** {sub['today_remaining']}/{sub['daily_limit']} HD videos remaining today\n" if has_active_sub else ""
+                f"⚡ **VIP Pass Active ({format_plan_name('sub_' + sub['plan_tier'])}):** {sub['today_remaining']}/{sub['daily_limit']} HD videos remaining today\n" if has_active_sub else ""
             )
             text = (
                 f"❌ *Order `{order_id}` was cancelled.*\n\n"
@@ -338,35 +439,68 @@ def _verified_banner_text(order: dict, utr: str) -> str:
 
 
 async def process_utr_submission(message: Message, state: FSMContext, order_id: str, text: str) -> None:
-    """Handle 12-digit UTR verification with a 30-second countdown video and review fallback."""
+    """Handle 12-digit UTR verification with QR/prompt cleanup and a 30-second countdown video."""
+    user = message.from_user
+    user_name = user.username or user.first_name if user else "User"
+    user_id = user.id if user else 0
+    from utils.selection_session import selection_session_manager
+
     order = await db.get_order(order_id)
-    if not order or not message.from_user or order.get("telegram_id") != message.from_user.id:
+    if not order or not user or order.get("telegram_id") != user_id:
         await state.clear()
+        selection_session_manager.clear_session(user_id)
         await message.answer("❌ Order record not found.")
         return
 
-    if db.is_order_expired(order):
+    status = order.get("status")
+    if status == "paid":
         await state.clear()
+        selection_session_manager.clear_session(user_id)
+        await _cleanup_order_ui_messages(message.bot, order_id)
+        await message.answer(
+            "✅ **Order Already Paid**\n\n"
+            f"Order `{order_id}` has already been verified and completed.\n"
+            "If you want to start a new transaction, please generate a fresh QR.",
+            parse_mode="Markdown",
+        )
+        return
+
+    if db.is_order_expired(order):
+        if status == "pending":
+            await db.mark_order_expired(order_id)
+        await state.clear()
+        selection_session_manager.clear_session(user_id)
+        await _cleanup_order_ui_messages(message.bot, order_id)
         await message.answer(
             "❌ **Order Expired**\n\n"
             "The 10-minute validity period for this order has elapsed.\n"
-            "Please select the video quality again to generate a fresh QR code.",
+            "Please select the plan or donation amount again to generate a fresh QR code.",
             parse_mode="Markdown"
         )
         return
 
-    user = message.from_user
-    user_name = user.username or user.first_name if user else "User"
-    user_id = user.id if user else 0
+    if status != "pending":
+        await state.clear()
+        selection_session_manager.clear_session(user_id)
+        await _cleanup_order_ui_messages(message.bot, order_id)
+        await message.answer(
+            "❌ **QR / Order Invalid**\n\n"
+            f"Order `{order_id}` is no longer active (`{status}`). Please generate a fresh QR.",
+            parse_mode="Markdown",
+        )
+        return
 
-    from utils.selection_session import selection_session_manager
     selection_session_manager.clear_session(user_id)
 
     is_banned, ban_msg = await payment_abuse_guard.check_payment_allowed(user_id)
     if is_banned:
         await state.clear()
+        await _cleanup_order_ui_messages(message.bot, order_id)
         await message.answer(ban_msg, parse_mode="Markdown")
         return
+
+    # Vanish QR code photo and UTR input prompt immediately on UTR submission
+    await _cleanup_order_ui_messages(message.bot, order_id)
 
     countdown_video_path = Path(__file__).resolve().parent.parent / "assets" / "animations" / "countdown_30s.mp4"
     status_caption = (
@@ -417,6 +551,8 @@ async def process_utr_submission(message: Message, state: FSMContext, order_id: 
     await state.clear()
 
     if verified:
+        fresh_order = await db.get_order(order_id)
+        already_fulfilled = bool(fresh_order and fresh_order.get("fulfilled_at"))
         verified_text = _verified_banner_text(order, text)
         if is_video_msg:
             try:
@@ -427,10 +563,11 @@ async def process_utr_submission(message: Message, state: FSMContext, order_id: 
         else:
             await checking_msg.edit_text(verified_text, parse_mode="Markdown")
 
-        # Notify Admin with permanent proof receipt
-        await notify_admin_payment_proof(message.bot, order, text, user_name, user_id, auto_verified=True)
-        # Dispatch video fulfillment or subscription activation
-        await fulfill_paid_order(message, order)
+        if not already_fulfilled:
+            # Notify Admin with permanent proof receipt
+            await notify_admin_payment_proof(message.bot, order, text, user_name, user_id, auto_verified=True)
+            # Dispatch video fulfillment or subscription activation
+            await fulfill_paid_order(message, order)
     elif _is_hard_payment_block(msg):
         block_text = f"❌ **Payment Verification Blocked**\n\n{msg}"
         if is_video_msg:
@@ -520,6 +657,7 @@ async def cb_recheck_utr(callback: CallbackQuery, state: FSMContext) -> None:
     # If the order is ALREADY marked as paid (e.g. approved by Admin), deliver only if not already fulfilled!
     if order.get("status") == "paid":
         await state.clear()
+        await _cleanup_order_ui_messages(callback.bot, order_id)
         if order.get("fulfilled_at"):
             await callback.answer("Order already paid and fulfilled.", show_alert=True)
             if callback.message:
@@ -544,7 +682,19 @@ async def cb_recheck_utr(callback: CallbackQuery, state: FSMContext) -> None:
         return
 
     if db.is_order_expired(order):
+        if order.get("status") == "pending":
+            await db.mark_order_expired(order_id)
+        await state.clear()
+        await _cleanup_order_ui_messages(callback.bot, order_id)
+        await _retire_stale_callback_message(callback)
         await callback.answer("Order expired. Please create a new request.", show_alert=True)
+        return
+
+    if order.get("status") != "pending":
+        await state.clear()
+        await _cleanup_order_ui_messages(callback.bot, order_id)
+        await _retire_stale_callback_message(callback)
+        await callback.answer("This order is no longer active.", show_alert=True)
         return
 
     user = callback.from_user
@@ -568,6 +718,7 @@ async def cb_recheck_utr(callback: CallbackQuery, state: FSMContext) -> None:
 
     if verified:
         await state.clear()
+        await _cleanup_order_ui_messages(callback.bot, order_id)
         if callback.message:
             await callback.message.edit_text(
                 _verified_banner_text(order, utr),
@@ -577,6 +728,7 @@ async def cb_recheck_utr(callback: CallbackQuery, state: FSMContext) -> None:
             await fulfill_paid_order(callback.message, order)
     elif _is_hard_payment_block(msg):
         await state.clear()
+        await _cleanup_order_ui_messages(callback.bot, order_id)
         await callback.answer("Verification blocked.", show_alert=True)
         if callback.message:
             await callback.message.edit_text(
@@ -641,6 +793,9 @@ async def cb_admin_force_approve(callback: CallbackQuery) -> None:
         return
 
     await callback.answer("✅ Order approved successfully!")
+    from utils.selection_session import selection_session_manager
+    selection_session_manager.clear_session(int(order["telegram_id"]))
+    await _cleanup_order_ui_messages(callback.bot, order_id)
     if callback.message:
         try:
             await callback.message.edit_text(
@@ -683,6 +838,10 @@ async def cb_admin_reject(callback: CallbackQuery) -> None:
     if order and order.get("status") == "pending":
         await db.reject_order(order_id)
         await payment_abuse_guard.record_failed_attempt(int(order.get("telegram_id") or 0), weight=3)
+    if order:
+        from utils.selection_session import selection_session_manager
+        selection_session_manager.clear_session(int(order["telegram_id"]))
+        await _cleanup_order_ui_messages(callback.bot, order_id)
 
     if callback.message:
         try:
@@ -864,6 +1023,7 @@ async def _send_donation_qr(target_msg: Message, user_id: int, amount: float, bo
         reply_markup=get_payment_qr_keyboard(order_id, upi_uri),
         parse_mode="Markdown",
     )
+    _track_order_ui_message(order_id, target_msg.chat.id, qr_msg.message_id, kind="qr")
     from utils.selection_session import selection_session_manager
     await selection_session_manager.register_session(
         bot=bot or target_msg.bot,

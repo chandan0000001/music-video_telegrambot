@@ -93,3 +93,206 @@ async def test_payment_qr_is_not_superseded():
     # The payment QR message (1001) should NOT be superseded!
     assert not bot.edit_message_caption.called
     assert not bot.edit_message_text.called
+
+
+@pytest.mark.asyncio
+async def test_utr_submission_deletes_qr_and_prompt_messages():
+    from aiogram.types import CallbackQuery
+    from handlers.payment import (
+        _send_donation_qr,
+        cb_prompt_utr_submission,
+        process_utr_submission,
+    )
+
+    await db.init_db()
+    test_uid = 987654325
+    await db.add_or_update_user(test_uid, "qr_clean_user", "QRClean")
+
+    bot = MagicMock()
+    bot.delete_message = AsyncMock()
+    bot.send_message = AsyncMock()
+
+    qr_msg = MagicMock()
+    qr_msg.message_id = 2001
+    qr_msg.chat = Chat(id=test_uid, type="private")
+    qr_msg.photo = [MagicMock()]
+
+    prompt_msg = MagicMock()
+    prompt_msg.message_id = 2002
+
+    target_msg = MagicMock(spec=Message)
+    target_msg.chat = Chat(id=test_uid, type="private")
+    target_msg.bot = bot
+    target_msg.answer_photo = AsyncMock(return_value=qr_msg)
+
+    await _send_donation_qr(target_msg, test_uid, 10.0, bot=bot)
+    pending = await db.get_latest_pending_order(test_uid)
+    assert pending is not None
+    order_id = pending["order_id"]
+
+    # Tap "Submit 12-Digit UTR" on the QR message
+    qr_msg.answer = AsyncMock(return_value=prompt_msg)
+    cb = MagicMock(spec=CallbackQuery)
+    cb.data = f"submit_utr:{order_id}"
+    cb.from_user = User(id=test_uid, is_bot=False, first_name="QRClean")
+    cb.message = qr_msg
+    cb.bot = bot
+    cb.answer = AsyncMock()
+
+    state = MagicMock()
+    state.set_state = AsyncMock()
+    state.update_data = AsyncMock()
+    state.clear = AsyncMock()
+
+    await cb_prompt_utr_submission(cb, state)
+
+    # Submit valid UTR and verify instantly
+    submit_msg = MagicMock(spec=Message)
+    submit_msg.text = "412345678901"
+    submit_msg.from_user = User(id=test_uid, is_bot=False, first_name="QRClean")
+    submit_msg.chat = Chat(id=test_uid, type="private")
+    submit_msg.bot = bot
+    submit_msg.answer = AsyncMock(return_value=MagicMock(edit_text=AsyncMock()))
+
+    with patch("handlers.payment.Path.exists", return_value=False), patch(
+        "handlers.payment.payment_service.verify_order_utr",
+        new_callable=AsyncMock,
+        return_value=(True, "Verified"),
+    ), patch("handlers.payment.notify_admin_payment_proof", new_callable=AsyncMock), patch(
+        "handlers.payment.fulfill_paid_order", new_callable=AsyncMock
+    ):
+        await process_utr_submission(submit_msg, state, order_id, "412345678901")
+
+    deleted_pairs = {
+        (call.kwargs["chat_id"], call.kwargs["message_id"])
+        for call in bot.delete_message.await_args_list
+    }
+    assert (test_uid, 2001) in deleted_pairs
+    assert (test_uid, 2002) in deleted_pairs
+
+
+@pytest.mark.asyncio
+async def test_cancel_from_prompt_deletes_both_qr_and_prompt():
+    from aiogram.types import CallbackQuery
+    from handlers.payment import _track_order_ui_message, cb_cancel_order
+
+    await db.init_db()
+    test_uid = 987654326
+    await db.add_or_update_user(test_uid, "cancel_clean", "CancelClean")
+    order_id = await db.create_order(
+        telegram_id=test_uid,
+        order_type="donate",
+        amount_inr=10.0,
+        media_id=None,
+        media_title="Support Donation ₹10",
+        quality="INR",
+    )
+
+    bot = MagicMock()
+    bot.delete_message = AsyncMock()
+    _track_order_ui_message(order_id, test_uid, 2101, kind="qr")
+    _track_order_ui_message(order_id, test_uid, 2102, kind="prompt")
+
+    prompt_cb_msg = MagicMock()
+    prompt_cb_msg.message_id = 2102
+    prompt_cb_msg.chat = Chat(id=test_uid, type="private")
+    prompt_cb_msg.delete = AsyncMock()
+
+    cb = MagicMock(spec=CallbackQuery)
+    cb.data = f"cancel_order:{order_id}"
+    cb.from_user = User(id=test_uid, is_bot=False, first_name="CancelClean")
+    cb.message = prompt_cb_msg
+    cb.bot = bot
+    cb.answer = AsyncMock()
+
+    state = MagicMock()
+    state.clear = AsyncMock()
+
+    await cb_cancel_order(cb, state)
+
+    deleted_pairs = {
+        (call.kwargs["chat_id"], call.kwargs["message_id"])
+        for call in bot.delete_message.await_args_list
+    }
+    assert (test_uid, 2101) in deleted_pairs
+    assert (test_uid, 2102) in deleted_pairs
+    updated = await db.get_order(order_id)
+    assert updated["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_paid_order_blocks_resubmit_and_cancel_and_retires_qr():
+    from aiogram.types import CallbackQuery
+    from handlers.payment import (
+        cb_prompt_utr_submission,
+        cb_cancel_order,
+        process_utr_submission,
+    )
+
+    await db.init_db()
+    test_uid = 987654327
+    await db.add_or_update_user(test_uid, "paid_guard", "PaidGuard")
+    order_id = await db.create_order(
+        telegram_id=test_uid,
+        order_type="donate",
+        amount_inr=10.0,
+        media_id=None,
+        media_title="Support Donation ₹10",
+        quality="INR",
+    )
+    await db.mark_order_paid(order_id, "833727098844")
+
+    bot = MagicMock()
+    bot.delete_message = AsyncMock()
+
+    stale_qr_msg = MagicMock()
+    stale_qr_msg.message_id = 2201
+    stale_qr_msg.chat = Chat(id=test_uid, type="private")
+    stale_qr_msg.photo = [MagicMock()]
+    stale_qr_msg.text = ""
+    stale_qr_msg.delete = AsyncMock()
+    stale_qr_msg.edit_reply_markup = AsyncMock()
+    stale_qr_msg.answer = AsyncMock()
+
+    state = MagicMock()
+    state.clear = AsyncMock()
+    state.set_state = AsyncMock()
+    state.update_data = AsyncMock()
+
+    # 1. Trying to tap Submit UTR on already-paid QR is blocked and retires stale QR
+    cb_submit = MagicMock(spec=CallbackQuery)
+    cb_submit.data = f"submit_utr:{order_id}"
+    cb_submit.from_user = User(id=test_uid, is_bot=False, first_name="PaidGuard")
+    cb_submit.message = stale_qr_msg
+    cb_submit.bot = bot
+    cb_submit.answer = AsyncMock()
+
+    await cb_prompt_utr_submission(cb_submit, state)
+    assert not state.set_state.called
+    assert stale_qr_msg.delete.called
+    assert "already been paid" in cb_submit.answer.call_args.args[0].lower()
+
+    # 2. Trying to tap Cancel on already-paid order is blocked and keeps status='paid'
+    stale_qr_msg.delete.reset_mock()
+    cb_cancel = MagicMock(spec=CallbackQuery)
+    cb_cancel.data = f"cancel_order:{order_id}"
+    cb_cancel.from_user = User(id=test_uid, is_bot=False, first_name="PaidGuard")
+    cb_cancel.message = stale_qr_msg
+    cb_cancel.bot = bot
+    cb_cancel.answer = AsyncMock()
+
+    await cb_cancel_order(cb_cancel, state)
+    assert "already paid" in cb_cancel.answer.call_args.args[0].lower()
+    assert (await db.get_order(order_id))["status"] == "paid"
+
+    # 3. Direct UTR submission against an already-paid order is rejected
+    msg = MagicMock(spec=Message)
+    msg.text = "999888777666"
+    msg.from_user = User(id=test_uid, is_bot=False, first_name="PaidGuard")
+    msg.chat = Chat(id=test_uid, type="private")
+    msg.bot = bot
+    msg.answer = AsyncMock()
+
+    await process_utr_submission(msg, state, order_id, "999888777666")
+    assert "Order Already Paid" in msg.answer.call_args.args[0]
+
