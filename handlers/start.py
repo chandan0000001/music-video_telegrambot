@@ -11,7 +11,13 @@ from aiogram.fsm.context import FSMContext
 
 from config import ADMIN_IDS
 from database import db
-from keyboards.main_menu import get_main_menu_keyboard, get_back_to_main_keyboard, get_home_reply_keyboard
+from keyboards.main_menu import (
+    get_main_menu_keyboard,
+    get_back_to_main_keyboard,
+    get_home_reply_keyboard,
+    get_plan_catalog_keyboard,
+    get_status_keyboard,
+)
 from keyboards.search_keyboard import get_media_type_keyboard
 from services.media_service import media_service
 
@@ -222,10 +228,10 @@ async def cmd_about(message: Message) -> None:
     )
 
 
-@router.message(Command("plan", "vip", "status"))
-@router.callback_query(F.data == "menu:plan")
-async def cmd_or_cb_plan(event: Message | CallbackQuery) -> None:
-    """Display user's current plan tier, daily HD quota, and expiry."""
+@router.message(Command("status"))
+@router.callback_query(F.data == "menu:status")
+async def cmd_or_cb_status(event: Message | CallbackQuery) -> None:
+    """Display user's current account status, active subscription, remaining HD quota, and expiry."""
     from utils.time_utils import format_ist
     from config import SUBSCRIPTION_PLANS
 
@@ -238,11 +244,13 @@ async def cmd_or_cb_plan(event: Message | CallbackQuery) -> None:
 
     if is_admin:
         text = (
-            "👑 <b>MY PLAN &amp; QUOTA</b>\n"
+            "👑 <b>MY ACCOUNT &amp; USAGE STATUS</b>\n"
             "────────────────────\n"
-            "• <b>Tier:</b> 👑 Administrator (Unlimited)\n"
+            "• <b>Tier:</b> 👑 Administrator (Unlimited VIP)\n"
             "• <b>Video Quality:</b> 144p – 4K UHD Unlocked\n"
-            "• <b>Daily Quota:</b> Unlimited"
+            "• <b>Daily HD Quota:</b> Unlimited\n"
+            "• <b>Queue Priority:</b> Maximum (Instant Download)\n"
+            "• <b>Status:</b> 🟢 Permanent Active"
         )
     elif sub and sub.get("is_active"):
         tier_key = (sub.get("plan_tier") or "go").lower()
@@ -252,25 +260,77 @@ async def cmd_or_cb_plan(event: Message | CallbackQuery) -> None:
         limit = max(1, int(sub.get("daily_limit", 1)))
         remaining = int(sub.get("today_remaining", 0))
         text = (
-            "💎 <b>MY PLAN &amp; QUOTA</b>\n"
+            "📊 <b>MY ACCOUNT &amp; USAGE STATUS</b>\n"
             "────────────────────\n"
-            f"• <b>Active Plan:</b> {html.escape(badge)}\n"
-            f"• <b>Remaining Today:</b> <code>{remaining}/{limit}</code> HD videos (used {used})\n"
-            f"• <b>Expires:</b> <code>{html.escape(exp_ist)}</code>\n\n"
-            "⚡ <i>Failed or cancelled VIP downloads automatically refund quota.</i>"
+            f"• <b>Active Plan:</b> <b>{html.escape(badge)}</b>\n"
+            f"• <b>Today's HD Quota:</b> <code>{remaining}/{limit}</code> remaining (used {used})\n"
+            f"• <b>Audio Downloads:</b> Unlimited (320kbps MP3 / M4A / FLAC)\n"
+            f"• <b>Expires On:</b> <code>{html.escape(exp_ist)}</code>\n"
+            f"• <b>Status:</b> 🟢 Active Subscription\n\n"
+            "⚡ <i>Failed or cancelled VIP downloads automatically refund your quota.</i>"
         )
     else:
         text = (
-            "🟢 <b>MY PLAN &amp; QUOTA</b>\n"
+            "📊 <b>MY ACCOUNT &amp; USAGE STATUS</b>\n"
             "────────────────────\n"
-            "• <b>Current Tier:</b> Normal (Free)\n"
-            "• <b>Included:</b> Unlimited audio (MP3/M4A/WAV) &amp; 144p–720p HD videos\n"
-            "• <b>1080p Full HD:</b> Light Pass (₹9/mo)\n"
-            "• <b>2K &amp; 4K UHD:</b> Pro 4K (₹19/mo) or MAX VIP (₹149/yr)\n\n"
-            "🎁 <i>Tip: Invite 3 friends (/referral), /coupon, or support us with /donate!</i>"
+            "• <b>Current Tier:</b> 🟢 Normal (Free Tier)\n"
+            "• <b>Audio Downloads:</b> Unlimited (MP3 / M4A / WAV)\n"
+            "• <b>Video Downloads:</b> Unlimited 144p – 720p HD\n"
+            "• <b>1080p &amp; 4K UHD:</b> 🔒 Locked (VIP Required)\n"
+            "• <b>Daily VIP Quota:</b> <code>0/0</code> videos remaining\n\n"
+            "💡 <i>Upgrade to VIP to unlock 1080p Full HD, 4K UHD, and priority high-speed downloads!</i>"
         )
 
-    kb = get_back_to_main_keyboard()
+    kb = get_status_keyboard()
+    if isinstance(event, CallbackQuery):
+        await event.answer()
+        if event.message:
+            try:
+                await event.message.edit_text(text=text, reply_markup=kb, parse_mode="HTML")
+            except Exception:
+                await event.message.answer(text=text, reply_markup=kb, parse_mode="HTML")
+    else:
+        await event.answer(text=text, reply_markup=kb, parse_mode="HTML")
+
+
+@router.message(Command("plan", "vip", "upgrade"))
+@router.callback_query(F.data == "menu:plan")
+async def cmd_or_cb_plan(event: Message | CallbackQuery) -> None:
+    """Display VIP subscription plans catalogue, pricing, features, and direct checkout."""
+    from config import SUBSCRIPTION_PLANS
+
+    user = event.from_user
+    if not user:
+        return
+
+    go_p = SUBSCRIPTION_PLANS.get("go", {}).get("price", 9)
+    go_l = SUBSCRIPTION_PLANS.get("go", {}).get("daily_limit", 30)
+    pro_p = SUBSCRIPTION_PLANS.get("pro", {}).get("price", 19)
+    pro_l = SUBSCRIPTION_PLANS.get("pro", {}).get("daily_limit", 60)
+    max_p = SUBSCRIPTION_PLANS.get("max", {}).get("price", 149)
+    max_l = SUBSCRIPTION_PLANS.get("max", {}).get("daily_limit", 150)
+
+    text = (
+        "💎 <b>VIP SUBSCRIPTION PLANS &amp; PRICING</b>\n"
+        "────────────────────\n"
+        "Upgrade to VIP for crystal-clear 1080p &amp; 4K UHD video downloads, ultra-fast servers, and queue bypass.\n\n"
+        f"⚡ <b>Light 1080p Pass — ₹{go_p} / 30 Days</b>\n"
+        f"• 1080p Full HD video downloads unlocked\n"
+        f"• <b>{go_l} HD Videos/day</b> daily limit\n"
+        "• High-speed dedicated bandwidth\n\n"
+        f"🚀 <b>Pro 4K Pass — ₹{pro_p} / 30 Days</b>\n"
+        "• 1080p, 1440p (2K) &amp; 2160p (4K UHD) unlocked\n"
+        f"• <b>{pro_l} HD/4K Videos/day</b> daily limit\n"
+        "• High queue priority &amp; faster delivery\n\n"
+        f"👑 <b>MAX VIP Annual — ₹{max_p} / 1 Year</b> 🔥 <i>(Best Value • Save 35%)</i>\n"
+        "• All resolutions unlocked (1080p, 2K, 4K UHD, 2GB+)\n"
+        f"• <b>{max_l} HD/4K Videos/day</b> daily limit\n"
+        "• Highest priority queue (Instant Download)\n"
+        "• 365 Days uninterrupted VIP access\n\n"
+        "👇 <i>Tap a plan below to generate an instant UPI QR code:</i>"
+    )
+
+    kb = get_plan_catalog_keyboard()
     if isinstance(event, CallbackQuery):
         await event.answer()
         if event.message:

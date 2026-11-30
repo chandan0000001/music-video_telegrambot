@@ -218,8 +218,8 @@ async def test_plain_text_with_markdown_symbols_uses_safe_html():
 
 @pytest.mark.asyncio
 async def test_plan_command_renders_free_and_vip_status(tmp_path: Path):
-    """/plan renders Free tier details and active VIP quota accurately."""
-    from handlers.start import cmd_or_cb_plan
+    """/status renders Free tier details and active VIP quota, /plan renders catalog."""
+    from handlers.start import cmd_or_cb_status, cmd_or_cb_plan
 
     test_db = Database(tmp_path / "plan.sqlite3")
     await test_db.init_db()
@@ -231,10 +231,14 @@ async def test_plan_command_renders_free_and_vip_status(tmp_path: Path):
     msg.answer = AsyncMock()
 
     with patch("handlers.start.db", test_db):
-        await cmd_or_cb_plan(msg)
-        assert "Normal (Free)" in msg.answer.call_args.kwargs["text"]
+        await cmd_or_cb_status(msg)
+        assert "Normal (Free Tier)" in msg.answer.call_args.kwargs["text"]
 
         await test_db.activate_subscription(uid, "pro")
-        await cmd_or_cb_plan(msg)
+        await cmd_or_cb_status(msg)
         assert "60/60" in msg.answer.call_args.kwargs["text"]
+
+        await cmd_or_cb_plan(msg)
+        assert "VIP SUBSCRIPTION PLANS" in msg.answer.call_args.kwargs["text"]
+        assert "Light 1080p Pass" in msg.answer.call_args.kwargs["text"]
 

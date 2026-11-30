@@ -23,7 +23,8 @@ def test_persistent_keyboard_layout():
     ('🎵 SEARCH SONG', 'handlers.search.cmd_search', '/search'),
     ('▶️ YOUTUBE MUSIC', 'handlers.ytmusic.cmd_ytmusic', '/ytmusic'),
     ('🎟 REDEEM COUPON', 'handlers.coupons.cmd_redeem_coupon', '/coupon'),
-    ('💎 STATUS', 'handlers.start.cmd_or_cb_plan', '/status'),
+    ('💎 STATUS', 'handlers.start.cmd_or_cb_status', '/status'),
+    ('⚡ VIP PLANS', 'handlers.start.cmd_or_cb_plan', '/plan'),
 ])
 async def test_reply_button_routes_command_without_label_as_query(label, target, command):
     bot = Bot(token='123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi')

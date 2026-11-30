@@ -246,6 +246,88 @@ async def cb_select_payment_plan(callback: CallbackQuery) -> None:
         )
 
 
+@router.callback_query(F.data.startswith("buy_plan:"))
+async def cb_buy_plan_direct(callback: CallbackQuery) -> None:
+    """User tapped direct buy button from /plan catalog (Light 1080p, Pro 4K, Max VIP)."""
+    parts = await parse_callback(callback, "buy_plan", 2)
+    if parts is None:
+        return
+    plan_key = parts[1].lower()
+    if plan_key not in SUBSCRIPTION_PLANS or plan_key == "normal":
+        plan_key = "go"
+
+    user = callback.from_user
+    user_id = user.id if user else 0
+
+    if user_id in ADMIN_IDS:
+        await callback.answer("👑 You are an Administrator! You already have permanent unlimited VIP access.", show_alert=True)
+        return
+
+    can_create, block_reason = await _can_start_payment_order(user_id)
+    if not can_create:
+        await callback.answer("Please finish or cancel your pending order first.", show_alert=True)
+        if callback.message:
+            await callback.message.answer(legacy_to_html(block_reason), parse_mode="HTML")
+        return
+
+    await callback.answer("Generating UPI QR code...")
+
+    order_type = f"sub_{plan_key}"
+    amount = payment_service.get_price(order_type)
+    plan_display = format_plan_name(order_type)
+
+    order_id = await db.create_order(
+        telegram_id=user_id,
+        order_type=order_type,
+        amount_inr=amount,
+        media_id=None,
+        media_title=f"{plan_display} VIP Subscription",
+        quality="VIP"
+    )
+
+    qr_bytes, upi_uri = payment_service.generate_qr_bytes(
+        amount=amount,
+        order_id=order_id,
+        note=f"{plan_display} VIP"
+    )
+
+    caption = (
+        f"💎 **{plan_display} Subscription QR**\n"
+        f"🧾 **Order ID:** `{order_id}`\n"
+        f"💰 **Amount to Pay:** `₹{amount:.2f} INR`\n"
+        f"⏰ **Valid For:** `{ORDER_EXPIRY_MINUTES} Minutes`\n\n"
+        f"📱 **Pay via Google Pay / PhonePe / Paytm / FamPay / Any UPI:**\n"
+        f"• **UPI ID (Tap to Copy):** `{PAYMENT_UPI_ID}`\n\n"
+        f"**After Paying:**\n"
+        f"1️⃣ Tap **✅ Submit 12-Digit UTR** below.\n"
+        f"2️⃣ Paste your 12-digit transaction UTR number.\n"
+        f"⚡ *Your VIP subscription activates instantly!*"
+    )
+
+    qr_file = BufferedInputFile(qr_bytes, filename=f"vip_{order_id}.png")
+    if callback.message:
+        try:
+            await callback.message.delete()
+        except Exception:
+            pass
+        qr_msg = await callback.message.answer_photo(
+            photo=qr_file,
+            caption=legacy_to_html(caption, limit=900),
+            reply_markup=get_payment_qr_keyboard(order_id, upi_uri),
+            parse_mode="HTML"
+        )
+        _track_order_ui_message(order_id, callback.message.chat.id, qr_msg.message_id, kind="qr")
+        from utils.selection_session import selection_session_manager
+        await selection_session_manager.register_session(
+            bot=callback.bot,
+            user_id=user_id,
+            chat_id=callback.message.chat.id,
+            message_id=qr_msg.message_id,
+            is_photo=True,
+            is_payment_qr=True,
+        )
+
+
 async def _close_inactive_order_callback(
     callback: CallbackQuery,
     state: FSMContext,

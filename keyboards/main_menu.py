@@ -24,22 +24,24 @@ def get_main_menu_keyboard(is_admin: bool = False) -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="🎟️ Redeem Coupon", callback_data="coupon:redeem"),
         ],
         [
-            InlineKeyboardButton(text="💎 My Plan", callback_data="menu:plan"),
-            InlineKeyboardButton(text="📜 My History", callback_data="menu:history"),
+            InlineKeyboardButton(text="⚡ VIP Plans", callback_data="menu:plan"),
+            InlineKeyboardButton(text="📊 My Status", callback_data="menu:status"),
         ],
         [
+            InlineKeyboardButton(text="📜 My History", callback_data="menu:history"),
             InlineKeyboardButton(text="❔ Help", callback_data="menu:help"),
-            InlineKeyboardButton(text="🔒 Privacy", callback_data="menu:privacy"),
         ],
     ]
 
     if is_admin:
         buttons.append([
+            InlineKeyboardButton(text="🔒 Privacy", callback_data="menu:privacy"),
             InlineKeyboardButton(text="💬 Support", url="https://t.me/coder_chandan"),
             InlineKeyboardButton(text="⚙️ Admin", callback_data="admin:dashboard")
         ])
     else:
         buttons.append([
+            InlineKeyboardButton(text="🔒 Privacy", callback_data="menu:privacy"),
             InlineKeyboardButton(text="ℹ️ About", callback_data="menu:about"),
             InlineKeyboardButton(text="💬 Support", url="https://t.me/coder_chandan"),
         ])
@@ -84,6 +86,53 @@ def get_session_expired_keyboard() -> InlineKeyboardMarkup:
     )
 
 
+def get_plan_catalog_keyboard() -> InlineKeyboardMarkup:
+    """Generate keyboard for VIP subscription plans catalog with direct buy options."""
+    from config import SUBSCRIPTION_PLANS
+    go_p = SUBSCRIPTION_PLANS.get("go", {}).get("price", 9)
+    pro_p = SUBSCRIPTION_PLANS.get("pro", {}).get("price", 19)
+    max_p = SUBSCRIPTION_PLANS.get("max", {}).get("price", 149)
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text=f"⚡ Light 1080p Pass (₹{go_p}/mo)", callback_data="buy_plan:go"),
+            ],
+            [
+                InlineKeyboardButton(text=f"🚀 Pro 4K Pass (₹{pro_p}/mo)", callback_data="buy_plan:pro"),
+            ],
+            [
+                InlineKeyboardButton(text=f"👑 MAX VIP Annual (₹{max_p}/yr)", callback_data="buy_plan:max"),
+            ],
+            [
+                InlineKeyboardButton(text="📊 My Account Status", callback_data="menu:status"),
+                InlineKeyboardButton(text="🎟️ Redeem Coupon", callback_data="coupon:redeem"),
+            ],
+            [
+                InlineKeyboardButton(text="‹ Main menu", callback_data="menu:main"),
+            ]
+        ]
+    )
+
+
+def get_status_keyboard() -> InlineKeyboardMarkup:
+    """Generate keyboard for Account Status & Quota screen."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="⚡ View / Upgrade VIP Plans", callback_data="menu:plan"),
+            ],
+            [
+                InlineKeyboardButton(text="🎟️ Redeem Coupon", callback_data="coupon:redeem"),
+                InlineKeyboardButton(text="🎁 Invite & Earn VIP", callback_data="menu:referral"),
+            ],
+            [
+                InlineKeyboardButton(text="‹ Main menu", callback_data="menu:main"),
+            ]
+        ]
+    )
+
+
 # Telegram reply keyboards live below the composer, like a native control panel.
 HOME_ACTIONS = {
     "▶️ YOUTUBE": "youtube",
@@ -102,6 +151,10 @@ HOME_ACTIONS = {
     "❔ HELP": "help",
     "❤️ DONATE": "donate",
     "💎 STATUS": "status",
+    "📊 STATUS": "status",
+    "⚡ VIP PLANS": "plan",
+    "⚡ PLANS": "plan",
+    "💎 PLANS": "plan",
     "🏠 MAIN MENU": "main",
     "⚙️ ADMIN": "admin",
 }

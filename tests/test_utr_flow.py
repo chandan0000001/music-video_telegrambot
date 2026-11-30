@@ -1,6 +1,6 @@
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
-from aiogram.types import Message, User, Chat
+from aiogram.types import Message, User, Chat, CallbackQuery
 from database import db
 from handlers.search import handle_user_text
 from utils.selection_session import SelectionSessionManager
@@ -295,4 +295,39 @@ async def test_paid_order_blocks_resubmit_and_cancel_and_retires_qr():
 
     await process_utr_submission(msg, state, order_id, "999888777666")
     assert "Order Already Paid" in msg.answer.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_buy_plan_direct_creates_pending_order_and_qr():
+    """Verify buy_plan:go generates pending sub_go order and sends UPI QR."""
+    from handlers.payment import cb_buy_plan_direct
+
+    bot = MagicMock()
+    user_id = 888999000
+    await db.add_or_update_user(user_id, "buyer", "Buyer")
+
+    msg = MagicMock(spec=Message)
+    msg.message_id = 999
+    msg.chat = Chat(id=user_id, type="private")
+    msg.delete = AsyncMock()
+    msg.answer_photo = AsyncMock()
+    photo_resp = MagicMock()
+    photo_resp.message_id = 1000
+    msg.answer_photo.return_value = photo_resp
+
+    cb = MagicMock(spec=CallbackQuery)
+    cb.data = "buy_plan:pro"
+    cb.from_user = User(id=user_id, is_bot=False, first_name="Buyer")
+    cb.message = msg
+    cb.bot = bot
+    cb.answer = AsyncMock()
+
+    await cb_buy_plan_direct(cb)
+
+    assert cb.answer.called
+    assert msg.answer_photo.called
+    latest = await db.get_latest_pending_order(user_id)
+    assert latest is not None
+    assert latest["order_type"] == "sub_pro"
+    assert latest["amount_inr"] == 19.0
 
