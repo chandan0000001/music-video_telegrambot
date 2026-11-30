@@ -17,6 +17,7 @@ from aiogram.exceptions import TelegramRetryAfter
 
 from config import MAX_GLOBAL_DOWNLOADS, MAX_GLOBAL_UPLOADS
 from utils.metrics import metrics
+from utils.task_registry import task_token
 from utils.vip_manager import (
     vip_manager,
     PRIORITY_FREE,
@@ -33,6 +34,7 @@ class QueueItem:
     """Represents a job waiting in the queue for a download slot."""
 
     def __init__(self, user_id: int, media_title: str, status_msg: Message, priority: int = PRIORITY_FREE):
+        self.task_id = task_token(asyncio.current_task())
         self.user_id = user_id
         self.media_title = media_title
         self.status_msg = status_msg
@@ -82,7 +84,7 @@ class DownloadQueueManager:
         if not self._queue_worker_task or self._queue_worker_task.done():
             self._queue_worker_task = asyncio.create_task(self._queue_loop())
 
-    def _purge_stale_user_jobs(self, ttl_seconds: float = 600.0) -> None:
+    def _purge_stale_user_jobs(self, ttl_seconds: float = 7200.0) -> None:
         """Purge any active job timestamps older than 10 minutes so users can never be permanently locked out."""
         now = time.time()
         for uid in list(self._user_job_timestamps.keys()):
@@ -106,7 +108,6 @@ class DownloadQueueManager:
             return True, ""
 
         # Auto-heal any stale jobs older than 10 minutes
-        self._purge_stale_user_jobs()
 
         max_allowed = vip_manager.get_max_concurrent_jobs(priority)
 
@@ -134,7 +135,6 @@ class DownloadQueueManager:
         - Free Users: Standard FIFO queue.
         """
         self.start_worker()
-        self._purge_stale_user_jobs()
         priority = await vip_manager.get_user_priority(user_id)
 
         now = time.time()
@@ -169,29 +169,32 @@ class DownloadQueueManager:
             position = self._get_item_position(item)
             active_now = self._active_downloads
 
-        # Render initial queue screen immediately
-        await self._render_queue_message(item, position, active_now)
-
-        # Wait until our turn arrives or cancellation happens
-        await item.ready_event.wait()
-
-        metrics.record_timing("queue_wait", (time.time() - item.enqueued_at) * 1000.0)
-
-        if item.is_cancelled:
+        try:
+            await self._render_queue_message(item, position, active_now)
+            await item.ready_event.wait()
+            metrics.record_timing("queue_wait", (time.time() - item.enqueued_at) * 1000.0)
             async with self._lock:
+                if item.is_cancelled:
+                    if item.slot_granted:
+                        self._active_downloads -= 1
+                        item.slot_granted = False
+                        await self._promote_next_locked()
+                    return False
+                self._user_active_jobs[user_id] = self._user_active_jobs.get(user_id, 0) + 1
+                self._user_job_timestamps.setdefault(user_id, []).append(time.time())
+            return True
+        except BaseException:
+            # Cancellation may land after promotion but before ownership reaches
+            # the caller; reclaim the reserved slot here in that case.
+            async with self._lock:
+                item.is_cancelled = True
                 if item in self._waiting_queue:
                     self._waiting_queue.remove(item)
                 if item.slot_granted:
-                    self._active_downloads = max(0, self._active_downloads - 1)
+                    self._active_downloads -= 1
                     item.slot_granted = False
-                    await self._promote_next_locked()
-            return False
-
-        async with self._lock:
-            self._user_active_jobs[user_id] = self._user_active_jobs.get(user_id, 0) + 1
-            self._user_job_timestamps.setdefault(user_id, []).append(time.time())
-
-        return True
+                await self._promote_next_locked()
+            raise
 
     def _sort_queue(self) -> None:
         """Sort waiting queue: highest priority first, then FIFO by enqueued time."""
@@ -207,27 +210,18 @@ class DownloadQueueManager:
                 pos += 1
         return pos
 
-    def release_download_slot(self, user_id: int) -> None:
+    async def release_download_slot(self, user_id: int) -> None:
         """Release a download slot, decrement user's active job counter, and advance queue."""
-        self._track_bg_task(self._release_download_async(user_id))
+        await self._release_download_async(user_id)
 
     async def _promote_next_locked(self) -> None:
         """Promote the highest-priority waiting item (caller must hold self._lock)."""
         self._sort_queue()
-        while self._waiting_queue:
+        while self._waiting_queue and self._active_downloads < self.max_downloads:
             next_item = self._waiting_queue.pop(0)
             if not next_item.is_cancelled:
                 self._active_downloads += 1
                 next_item.slot_granted = True
-                is_vip = next_item.priority >= PRIORITY_PAID
-                msg_prefix = "👑 <b>VIP Fast-Track:</b> " if is_vip else "🚀 "
-                try:
-                    await next_item.status_msg.edit_text(
-                        f"{msg_prefix}<b>Slot opened! Starting download now...</b>",
-                        parse_mode="HTML"
-                    )
-                except Exception:
-                    pass
                 next_item.ready_event.set()
                 break
         if not self._waiting_queue:
@@ -235,6 +229,8 @@ class DownloadQueueManager:
 
     async def _release_download_async(self, user_id: int) -> None:
         async with self._lock:
+            if self._user_active_jobs.get(user_id, 0) <= 0:
+                return
             # 1. Decrement user's active job counter
             if user_id in self._user_active_jobs:
                 self._user_active_jobs[user_id] = max(0, self._user_active_jobs[user_id] - 1)
@@ -265,9 +261,9 @@ class DownloadQueueManager:
             self._active_uploads += 1
             self._counted_uploads_by_user[user_id] = self._counted_uploads_by_user.get(user_id, 0) + 1
 
-    def release_upload_slot(self, user_id: Optional[int] = None) -> None:
+    async def release_upload_slot(self, user_id: Optional[int] = None) -> None:
         """Release a counted upload slot and wake next waiting upload."""
-        self._track_bg_task(self._release_upload_async(user_id))
+        await self._release_upload_async(user_id)
 
     async def _release_upload_async(self, user_id: Optional[int] = None) -> None:
         async with self._lock:
@@ -282,19 +278,20 @@ class DownloadQueueManager:
             self._active_uploads = max(0, self._active_uploads - 1)
             self._upload_condition.notify()
 
-    def cancel_queue_item(self, user_id: int) -> bool:
+    async def cancel_queue_item(self, user_id: int, task_id: Optional[str] = None) -> bool:
         """Remove a user's item from the queue if they click cancel."""
-        cancelled = False
-        for item in list(self._waiting_queue):
-            if item.user_id == user_id and not item.is_cancelled:
-                item.is_cancelled = True
-                item.ready_event.set()
-                if item in self._waiting_queue:
-                    self._waiting_queue.remove(item)
-                cancelled = True
-        if not self._waiting_queue:
-            self._waiters_event.clear()
-        return cancelled
+        async with self._lock:
+            cancelled = False
+            for item in list(self._waiting_queue):
+                if item.user_id == user_id and not item.is_cancelled and (task_id is None or item.task_id == task_id):
+                    item.is_cancelled = True
+                    item.ready_event.set()
+                    if item in self._waiting_queue:
+                        self._waiting_queue.remove(item)
+                    cancelled = True
+            if not self._waiting_queue:
+                self._waiters_event.clear()
+            return cancelled
 
     async def _queue_loop(self) -> None:
         """Event-driven background loop updating waiting users' queue positions smoothly."""

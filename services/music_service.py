@@ -37,6 +37,7 @@ class MusicService:
         cookie_file = get_cookie_file()
 
         ydl_opts: dict[str, Any] = {
+            "ignoreconfig": True,
             "extract_flat": True,
             "quiet": True,
             "no_warnings": True,

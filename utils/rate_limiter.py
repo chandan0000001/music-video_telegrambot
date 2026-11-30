@@ -430,6 +430,9 @@ class ThrottlingMiddleware(BaseMiddleware):
         elif isinstance(event, InlineQuery):
             user_id = event.from_user.id if event.from_user else None
 
+        if user_id is None and isinstance(event, (Message, CallbackQuery, InlineQuery)):
+            return None
+
         if user_id:
             from database import db
             if await db.is_user_blocked(user_id):

@@ -33,8 +33,9 @@ from utils.vip_manager import PRIORITY_FREE, PRIORITY_PAID, vip_manager
 
 
 @pytest.mark.asyncio
-async def test_carousel_concurrency_bounded_and_http_reused(tmp_path):
+async def test_carousel_concurrency_bounded_and_http_reused(tmp_path, monkeypatch):
     """Carousel fan-out must respect semaphore concurrency and max item count while reusing one ClientSession."""
+    monkeypatch.setattr("utils.http_client.is_safe_url", lambda url: True)
     await http_client.close_all()
     metrics.reset()
 
@@ -90,8 +91,9 @@ async def test_carousel_concurrency_bounded_and_http_reused(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_carousel_aggregate_size_limit(tmp_path):
+async def test_carousel_aggregate_size_limit(tmp_path, monkeypatch):
     """Carousel download must enforce max_total_bytes across streamed items."""
+    monkeypatch.setattr("utils.http_client.is_safe_url", lambda url: True)
     await http_client.close_all()
     chunk_payload = b"A" * 4096
 
@@ -134,8 +136,9 @@ async def test_carousel_aggregate_size_limit(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_http_timeout_and_session_cleanup(tmp_path):
+async def test_http_timeout_and_session_cleanup(tmp_path, monkeypatch):
     """HTTP timeout aborts cleanly and close_all closes pooled sessions without leaks."""
+    monkeypatch.setattr("utils.http_client.is_safe_url", lambda url: True)
     await http_client.close_all()
 
     async def slow_handler(request: web.Request) -> web.Response:
@@ -245,7 +248,7 @@ async def test_queue_priority_cancellation_slot_release_and_edit_throttle():
         assert msg2.edit_text.await_count == first_edits  # throttled inside 2.0s window
 
         # Cancel standard waiting user BEFORE promotion -> slot counter must remain 1 (never 0 or negative!)
-        assert qm.cancel_queue_item(200) is True
+        assert await qm.cancel_queue_item(200) is True
         assert await t_std is False
         assert qm._active_downloads == 1
 

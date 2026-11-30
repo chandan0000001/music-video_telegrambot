@@ -81,28 +81,24 @@ def _parse_order_created_utc(order_created_at: Optional[str]) -> Optional[dateti
 
 def _has_verified_dkim_and_auth(msg: email.message.Message, sender_domain: str) -> bool:
     """Require DKIM pass for the sender domain alongside SPF or DMARC pass."""
-    auth_headers = msg.get_all("Authentication-Results", [])
-    if not auth_headers:
+    # Gmail prepends its own result. Never combine results across trust domains
+    # or accept an upstream pass when Gmail reports authentication failure.
+    headers = [str(h).lower() for h in msg.get_all("Authentication-Results", [])]
+    trusted = [h for h in headers if re.match(r"^\s*mx\.google\.com\s*;", h)]
+    if len(trusted) != 1:
         return False
-
-    joined = " ; ".join(str(h) for h in auth_headers).lower()
-    if "dkim=fail" in joined or "dkim=permerror" in joined or "dmarc=fail" in joined:
+    result = trusted[0]
+    if re.search(r"\b(?:dkim|spf|dmarc)\s*=\s*(?:fail|softfail|permerror|temperror|none)\b", result):
         return False
-
     dkim_ok = False
-    for header in auth_headers:
-        h_low = str(header).lower()
-        if "dkim=pass" not in h_low:
+    for clause in result.split(";")[1:]:
+        if not re.match(r"\s*dkim\s*=\s*pass\b", clause):
             continue
-        d_match = re.search(r"header\.d=([a-z0-9.-]+)", h_low)
-        i_match = re.search(r"header\.i=[^@\s]*@([a-z0-9.-]+)", h_low)
-        signing_dom = (d_match.group(1) if d_match else (i_match.group(1) if i_match else ""))
-        if not signing_dom or signing_dom == sender_domain or signing_dom.endswith(f".{sender_domain}"):
+        domains = re.findall(r"header\.d\s*=\s*([a-z0-9.-]+)", clause)
+        domains += re.findall(r"header\.i\s*=\s*[^@\s]*@([a-z0-9.-]+)", clause)
+        if domains and all(d == sender_domain or d.endswith("." + sender_domain) for d in domains):
             dkim_ok = True
-            break
-
-    spf_or_dmarc_ok = ("spf=pass" in joined) or ("dmarc=pass" in joined)
-    return dkim_ok and spf_or_dmarc_ok
+    return dkim_ok and bool(re.search(r"\b(?:spf|dmarc)\s*=\s*pass\b", result))
 
 
 class GmailService:
@@ -211,11 +207,9 @@ class GmailService:
                 return list(self._batch_cache_emails), None, self._batch_cache_ts
 
             since_date = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%d-%b-%Y")
-            sender_domain = (
-                self.allowed_senders[0].split("@")[-1]
-                if self.allowed_senders and "@" in self.allowed_senders[0]
-                else "famapp.in"
-            )
+            sender_domains = sorted({s.split("@", 1)[1] for s in self.allowed_senders if "@" in s})
+            if not sender_domains:
+                return None, "No payment senders configured.", 0.0
             imap: Optional[imaplib.IMAP4_SSL] = None
             try:
                 imap = imaplib.IMAP4_SSL("imap.gmail.com", 993, timeout=10)
@@ -224,13 +218,17 @@ class GmailService:
                 if status != "OK":
                     return None, "Could not open Gmail INBOX for payment check.", 0.0
 
-                status, data = imap.search(None, "SINCE", since_date, "FROM", sender_domain)
-                if status != "OK":
-                    return None, "Could not search Gmail INBOX for FamApp emails.", 0.0
+                ids = set()
+                for sender_domain in sender_domains:
+                    status, data = imap.search(None, "SINCE", since_date, "FROM", sender_domain)
+                    if status != "OK":
+                        return None, "Could not search Gmail INBOX for FamApp emails.", 0.0
+                    if data and data[0]:
+                        ids.update(data[0].split())
 
                 fetched: List[bytes] = []
-                if data and data[0]:
-                    for msg_id in reversed(data[0].split()[-30:]):
+                if ids:
+                    for msg_id in sorted(ids, key=int, reverse=True)[:30]:
                         f_status, msg_data = imap.fetch(msg_id, "(RFC822)")
                         if f_status != "OK" or not msg_data:
                             continue
@@ -294,7 +292,14 @@ class GmailService:
             )
             if ok:
                 return True, reason, snapshot_ts
-            if "UTR not found" not in reason and utr_mismatch_reason is None:
+            unrelated = {
+                "UTR mismatch in FamApp email.", "Email predates order creation window.",
+                "Outgoing payment notification ignored.", "Not an incoming credit notification.",
+            }
+            # Only a receipt mentioning this UTR can warrant manual review;
+            # unrelated mail must not suppress the delayed inbox refresh.
+            mentions_utr = utr_clean in _extract_text_body(email.message_from_bytes(raw_email))
+            if mentions_utr and reason not in unrelated and utr_mismatch_reason is None:
                 utr_mismatch_reason = reason
 
         if utr_mismatch_reason:

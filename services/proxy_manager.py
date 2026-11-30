@@ -233,7 +233,7 @@ class YouTubeProxyManager:
 def _get_configured_proxy_manager() -> YouTubeProxyManager:
     try:
         from config import YOUTUBE_PROXIES
-        return YouTubeProxyManager(YOUTUBE_PROXIES)
+        return YouTubeProxyManager(YOUTUBE_PROXIES or None)
     except Exception:
         return YouTubeProxyManager()
 

@@ -4,6 +4,7 @@ Generates branded QR images with pre-filled GPay UPI parameters and verifies tra
 """
 import io
 import logging
+import re
 from typing import Optional, Tuple
 import qrcode
 from PIL import Image
@@ -46,10 +47,12 @@ class PaymentService:
     def generate_upi_uri(amount: float, order_id: str, note: str = "HD Video Download") -> str:
         """Construct standard NPCI UPI URI scheme for FamPay / GPay / all UPI apps (INR only)."""
         from urllib.parse import quote
+        if not PAYMENT_UPI_ID or "@" not in PAYMENT_UPI_ID:
+            raise ValueError("Payment UPI ID is not configured")
         clean_note = quote(note, safe="")
         clean_name = quote(PAYMENT_MERCHANT_NAME, safe="")
         return (
-            f"upi://pay?pa={PAYMENT_UPI_ID}"
+            f"upi://pay?pa={quote(PAYMENT_UPI_ID, safe='@')}"
             f"&pn={clean_name}"
             f"&am={amount:.2f}"
             f"&tr={order_id}"
@@ -77,7 +80,7 @@ class PaymentService:
         img.save(buf, format="PNG")
         return buf.getvalue(), upi_uri
 
-    async def verify_order_utr(self, order_id: str, utr_number: str) -> Tuple[bool, str]:
+    async def verify_order_utr(self, order_id: str, utr_number: str, *, user_submission: bool = True) -> Tuple[bool, str]:
         """
         Automated verification of submitted 12-digit UTR.
         1. Validates format (12 digits).
@@ -86,18 +89,18 @@ class PaymentService:
         4. If verified, marks order paid and activates entitlement.
         """
         utr_clean = utr_number.strip()
-        if not utr_clean.isdigit() or len(utr_clean) != 12:
+        if not re.fullmatch(r"[0-9]{12}", utr_clean):
             return False, "❌ Invalid format: UTR must be exactly 12 numeric digits."
 
         order = await db.get_order(order_id)
         if not order:
             return False, "❌ Order not found."
 
-        if db.is_order_expired(order):
-            return False, "❌ Order Expired: The 10-minute validity period has elapsed. Please start a new request to get a fresh QR."
-
         if order["status"] == "paid":
             return True, "✅ Order has already been paid and activated."
+
+        if db.is_order_expired(order):
+            return False, "❌ Order Expired: The 10-minute validity period has elapsed. Please start a new request to get a fresh QR."
 
         if order["status"] != "pending":
             return False, "This order is no longer pending."
@@ -107,7 +110,7 @@ class PaymentService:
         if is_blocked:
             return False, block_msg
 
-        if await db.increment_order_attempts(order_id) > 5:
+        if user_submission and await db.increment_order_attempts(order_id) > 5:
             await db.mark_order_expired(order_id)
             await payment_abuse_guard.record_failed_attempt(user_id, weight=2)
             return False, "Verification attempt limit reached. Create a new order."
@@ -133,7 +136,7 @@ class PaymentService:
                 return True, f"✅ Payment of ₹{expected_amount:.2f} successfully verified!"
             return False, claim_msg
 
-        await payment_abuse_guard.record_failed_attempt(user_id, weight=1)
+        # An absent/delayed receipt or disabled automation is not evidence of abuse.
         return False, msg
 
 

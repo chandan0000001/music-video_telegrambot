@@ -6,6 +6,9 @@ ensures explicit lifecycle shutdown cleanup, and eliminates blocking file writes
 import asyncio
 import logging
 import time
+import ipaddress
+from contextlib import asynccontextmanager
+from urllib.parse import urljoin
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -13,8 +16,47 @@ import aiofiles
 import aiohttp
 
 from utils.metrics import metrics
+from utils.validators import is_safe_url, _is_disallowed_ip
 
 logger = logging.getLogger(__name__)
+
+
+class PublicResolver(aiohttp.resolver.ThreadedResolver):
+    """Validate the addresses actually passed to the connector (DNS rebinding)."""
+
+    async def resolve(self, host, port=0, family=0):
+        results = await super().resolve(host, port, family)
+        if not results or any(_is_disallowed_ip(ipaddress.ip_address(r["host"].split("%", 1)[0])) for r in results):
+            raise OSError("Non-public download address rejected")
+        return results
+
+
+@asynccontextmanager
+async def _safe_response(session, method, url, *, headers=None, timeout_seconds=60):
+    # A single deadline includes all redirect hops, validation and body reads.
+    async with asyncio.timeout(timeout_seconds):
+        for _ in range(6):
+            if not await asyncio.to_thread(is_safe_url, url):
+                raise ValueError("Unsafe download URL rejected")
+            async with session.request(method, url, headers=headers, allow_redirects=False) as response:
+                if response.status not in (301, 302, 303, 307, 308):
+                    yield response
+                    return
+                location = response.headers.get("Location")
+                if not location:
+                    raise ValueError("Redirect has no destination")
+                url = urljoin(url, location)
+                # Do not forward caller credentials across redirect boundaries.
+                headers = {k: v for k, v in (headers or {}).items()
+                           if k.lower() not in ("authorization", "cookie", "proxy-authorization")}
+        raise ValueError("Too many download redirects")
+
+
+def _content_length(response):
+    try:
+        return max(0, int(response.headers.get("Content-Length", 0) or 0))
+    except (ValueError, TypeError):
+        return 0
 
 
 class HTTPClientManager:
@@ -39,6 +81,7 @@ class HTTPClientManager:
                 return session
 
             connector = aiohttp.TCPConnector(
+                resolver=PublicResolver(),
                 limit=64,
                 limit_per_host=12,
                 ttl_dns_cache=300,
@@ -83,13 +126,8 @@ async def probe_content_length(
     try:
         session = await http_client.get_session()
         metrics.incr("http_requests")
-        async with session.head(
-            url,
-            headers=headers,
-            timeout=aiohttp.ClientTimeout(total=timeout_seconds),
-            allow_redirects=True,
-        ) as resp:
-            return max(0, int(resp.headers.get("Content-Length", 0) or 0))
+        async with _safe_response(session, "HEAD", url, headers=headers, timeout_seconds=timeout_seconds) as resp:
+            return _content_length(resp) if resp.status == 200 else 0
     except Exception:
         return 0
     finally:
@@ -112,24 +150,23 @@ async def stream_url_to_file(
     """
     start = time.perf_counter()
     bytes_written = 0
+    completed = False
+    opened = False
     try:
         session = await http_client.get_session()
         metrics.incr("http_requests")
-        async with session.get(
-            url,
-            headers=headers,
-            timeout=aiohttp.ClientTimeout(total=timeout_seconds),
-        ) as resp:
+        async with _safe_response(session, "GET", url, headers=headers, timeout_seconds=timeout_seconds) as resp:
             if resp.status != 200:
                 logger.warning(f"HTTP download failed ({resp.status}) for {url}")
                 return False, 0
 
-            header_len = int(resp.headers.get("Content-Length", 0) or 0)
+            header_len = _content_length(resp)
             if max_bytes > 0 and header_len > max_bytes:
                 logger.warning(f"Aborted download exceeding size cap ({header_len} > {max_bytes} bytes)")
                 return False, 0
 
             async with aiofiles.open(dest_path, "wb") as f:
+                opened = True
                 while True:
                     chunk = await resp.content.read(chunk_size)
                     if not chunk:
@@ -146,11 +183,14 @@ async def stream_url_to_file(
                         if res is False:
                             logger.warning(f"Stream aborted due to aggregate size budget for {dest_path.name}")
                             return False, bytes_written
+        completed = True
         return True, bytes_written
     except Exception as e:
         logger.error(f"Error streaming {url} to {dest_path}: {e}")
         return False, bytes_written
     finally:
+        if opened and not completed:
+            dest_path.unlink(missing_ok=True)
         metrics.record_timing("http", (time.perf_counter() - start) * 1000.0)
 
 
@@ -214,6 +254,7 @@ async def download_carousel_batch(
         ext = "jpg" if item_type == "photo" else "mp4"
         dest_file = job_dir / f"media_{index + 1}.{ext}"
 
+        reserved = 0
         async with sem:
             async with lock:
                 remaining_budget = max(0, max_total_bytes - total_downloaded) if max_total_bytes > 0 else 0
@@ -221,13 +262,14 @@ async def download_carousel_batch(
                 return None
 
             async def _on_chunk(chunk_len: int, _written: int, _total: int) -> Optional[bool]:
-                nonlocal total_downloaded
+                nonlocal total_downloaded, reserved
                 if not tracker and max_total_bytes <= 0:
                     return True
                 async with lock:
-                    total_downloaded += chunk_len
-                    if max_total_bytes > 0 and total_downloaded > max_total_bytes:
+                    if max_total_bytes > 0 and total_downloaded + chunk_len > max_total_bytes:
                         return False
+                    total_downloaded += chunk_len
+                    reserved += chunk_len
                     if tracker:
                         tracker.downloaded_bytes = total_downloaded
                         if tracker.total_bytes > 0:
@@ -239,19 +281,23 @@ async def download_carousel_batch(
                                 tracker.eta = int((tracker.total_bytes - total_downloaded) / tracker.speed)
                 return True
 
-            ok, written = await stream_url_to_file(
-                item["url"],
-                dest_file,
-                timeout_seconds=timeout_seconds,
-                chunk_size=64 * 1024,
-                max_bytes=remaining_budget,
-                on_chunk=_on_chunk,
-            )
-            if ok and dest_file.exists() and written > 0:
-                return {**item, "file_path": dest_file, "index": index}
-            if dest_file.exists():
-                dest_file.unlink(missing_ok=True)
-            return None
+            keep = False
+            try:
+                ok, written = await stream_url_to_file(
+                    item["url"], dest_file, timeout_seconds=timeout_seconds,
+                    chunk_size=64 * 1024, max_bytes=remaining_budget, on_chunk=_on_chunk,
+                )
+                if ok and dest_file.exists() and written > 0:
+                    keep = True
+                    return {**item, "file_path": dest_file, "index": index}
+                return None
+            finally:
+                if not keep:
+                    async with lock:
+                        total_downloaded -= reserved
+                        if tracker:
+                            tracker.downloaded_bytes = total_downloaded
+                    dest_file.unlink(missing_ok=True)
 
     results = await asyncio.gather(
         *[_download_one(idx, item, sz) for idx, item, sz in selected],

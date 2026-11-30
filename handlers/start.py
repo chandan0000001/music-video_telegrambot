@@ -1,6 +1,7 @@
 """
 Start, Help, and About Command Handlers
 """
+from utils.text_format import legacy_to_html
 import html
 import logging
 from aiogram import Router, F
@@ -419,7 +420,11 @@ async def cb_cancel_active_download(callback: CallbackQuery) -> None:
     from utils.task_registry import task_registry
     from utils.queue_manager import queue_manager
     parts = callback.data.split(":")
-    target_user_id = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
+    if len(parts) not in (2, 3) or not parts[1].isdigit() or (len(parts) == 3 and (len(parts[2]) != 16 or any(c not in "0123456789abcdef" for c in parts[2]))):
+        await callback.answer("Invalid cancel button.", show_alert=True)
+        return
+    task_id = parts[2] if len(parts) == 3 else None
+    target_user_id = int(parts[1])
     user_id = callback.from_user.id if callback.from_user else 0
 
     if target_user_id and user_id != target_user_id:
@@ -427,16 +432,16 @@ async def cb_cancel_active_download(callback: CallbackQuery) -> None:
         return
 
     uid_to_cancel = target_user_id or user_id
-    queue_cancelled = queue_manager.cancel_queue_item(uid_to_cancel)
-    cancelled = task_registry.cancel(uid_to_cancel) or queue_cancelled
+    queue_cancelled = await queue_manager.cancel_queue_item(uid_to_cancel, task_id=task_id)
+    cancelled = task_registry.cancel(uid_to_cancel, task_id=task_id) or queue_cancelled
     if cancelled:
         await callback.answer("🛑 Download cancelled.")
         if callback.message:
             try:
                 await callback.message.edit_text(
-                    "🛑 *Download Cancelled*\n"
-                    "The download process was stopped and resources freed.",
-                    parse_mode="Markdown"
+                    legacy_to_html("🛑 *Download Cancelled*\n"
+                    "The download process was stopped and resources freed."),
+                    parse_mode="HTML"
                 )
             except Exception:
                 pass

@@ -25,13 +25,10 @@ def format_ist(dt_or_str: Optional[Union[datetime, str]], fmt: str = "%Y-%m-%d %
 
     raw = str(dt_or_str).strip()
     try:
-        clean_str = raw.replace("Z", "").replace("T", " ").split(".")[0]
-        if " " in clean_str:
-            parsed = datetime.strptime(clean_str, "%Y-%m-%d %H:%M:%S")
-        else:
-            parsed = datetime.strptime(clean_str, "%Y-%m-%d")
-        utc_dt = parsed.replace(tzinfo=timezone.utc)
-        return utc_dt.astimezone(IST).strftime(fmt)
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(IST).strftime(fmt)
     except Exception:
         return raw
 

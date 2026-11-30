@@ -102,7 +102,9 @@ def test_validate_media_limits():
     assert "exceeds maximum upload limit" in err
 
 
-def test_youtube_music_urls():
+def test_youtube_music_urls(monkeypatch):
+    # URL parsing test: DNS availability is covered independently.
+    monkeypatch.setattr("utils.validators.socket.getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("8.8.8.8", 443))])
     """Verify specific detection and validation of YouTube Music links."""
     music_urls = [
         "https://music.youtube.com/watch?v=BjL7AuPsmEk",

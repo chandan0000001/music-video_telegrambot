@@ -50,7 +50,7 @@ async def test_quota_refund_on_failed_vip_video_download(tmp_path: Path):
         patch("handlers.video.vanish_download_animation", AsyncMock()),
         patch("handlers.video.queue_manager.can_user_start_job", AsyncMock(return_value=(True, ""))),
         patch("handlers.video.queue_manager.acquire_download_slot", AsyncMock(return_value=True)),
-        patch("handlers.video.queue_manager.release_download_slot", MagicMock()),
+        patch("handlers.video.queue_manager.release_download_slot", AsyncMock()),
         patch("utils.disk_cleaner.check_disk_space_available", return_value=(True, 10000.0)),
         patch("handlers.video.media_service.process_video", AsyncMock(return_value=(False, None, "Temporary error", None))),
         patch("handlers.video.telegram_service.update_status_with_keyboard", AsyncMock()),
@@ -153,7 +153,7 @@ async def test_admin_document_accepts_chrome_cookie_export_name(tmp_path: Path):
     cookie_dest = tmp_path / "cookies.txt"
     msg = MagicMock(spec=Message)
     msg.from_user = MagicMock(spec=User, id=999)
-    msg.document = MagicMock(spec=Document, file_name="www.youtube.com_cookies (1).txt", file_id="doc1")
+    msg.document = MagicMock(spec=Document, file_name="www.youtube.com_cookies (1).txt", file_id="doc1", file_size=100)
     msg.bot = MagicMock()
     msg.bot.download = AsyncMock(return_value=io.BytesIO(b".youtube.com\tTRUE\t/\tTRUE\t1828103380\tSID\tabc\n"))
     msg.answer = AsyncMock()

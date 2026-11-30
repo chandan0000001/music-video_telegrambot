@@ -1,6 +1,7 @@
 """
 Audio Download and FFmpeg Conversion Handler
 """
+from utils.text_format import legacy_to_html, service_error_html
 import asyncio
 import html
 import logging
@@ -91,7 +92,7 @@ async def cb_choose_audio_bitrate(callback: CallbackQuery) -> None:
 
     if callback.message:
         try:
-            await callback.message.edit_text("🔍 <i>Estimating audio sizes...</i>", parse_mode="HTML")
+            await callback.message.edit_text("🔍 <i>Preparing audio quality options...</i>", parse_mode="HTML")
         except Exception:
             pass
 
@@ -203,7 +204,7 @@ async def cb_start_audio_download(callback: CallbackQuery) -> None:
     # Check per-user limit
     can_start, limit_msg = await queue_manager.can_user_start_job(user_id)
     if not can_start:
-        await status_msg.edit_text(limit_msg, parse_mode="Markdown")
+        await status_msg.edit_text(legacy_to_html(limit_msg), parse_mode="HTML")
         return
 
     cancel_kb = get_cancel_download_keyboard(user_id)
@@ -214,19 +215,22 @@ async def cb_start_audio_download(callback: CallbackQuery) -> None:
     acquired_slot = False
     job_dir = None
     reporter = None
+    retry_cb = f"adl:{video_id}:{selected_format}:{bitrate}"
+    back_cb = f"opt_audio:{video_id}"
 
     try:
+        job_dir = media_service._get_job_dir()
         # Check server storage health asynchronously before accepting jobs
         from utils.disk_cleaner import check_disk_space_available_async, cleanup_dir_async
         has_disk, _ = await check_disk_space_available_async(min_free_mb=600)
         if not has_disk:
             await vanish_download_animation(anim_msg)
             await status_msg.edit_text(
-                "⚠️ **Server Storage Busy**\n\n"
+                legacy_to_html("⚠️ **Server Storage Busy**\n\n"
                 "The server's media buffer is currently handling multiple large downloads. "
-                "Please retry in 1–2 minutes once active downloads complete!",
+                "Please retry in 1–2 minutes once active downloads complete!"),
                 reply_markup=get_retry_keyboard(f"adl:{video_id}:{selected_format}:{bitrate}", f"opt_audio:{video_id}"),
-                parse_mode="Markdown"
+                parse_mode="HTML"
             )
             return
 
@@ -261,10 +265,11 @@ async def cb_start_audio_download(callback: CallbackQuery) -> None:
 
         async def _audio_status_cb(text: str) -> None:
             tracker.defer_updates(2.5)
-            await telegram_service.update_status(status_msg, text)
+            await telegram_service.update_status(status_msg, text, is_html=True)
 
         success, result, err, job_dir = await media_service.process_audio(
             video_url=canonical_url,
+            job_dir=job_dir,
             output_format=selected_format,
             bitrate_kbps=bitrate,
             tracker=tracker,
@@ -273,7 +278,7 @@ async def cb_start_audio_download(callback: CallbackQuery) -> None:
         await reporter.stop()
 
         if acquired_slot:
-            queue_manager.release_download_slot(user_id)
+            await queue_manager.release_download_slot(user_id)
             acquired_slot = False
 
         if not success or not result:
@@ -286,17 +291,17 @@ async def cb_start_audio_download(callback: CallbackQuery) -> None:
                 or "file too large" in err.lower()
             ):
                 await status_msg.edit_text(
-                    err,
+                    service_error_html(err),
                     reply_markup=get_back_to_main_keyboard(),
                     parse_mode="HTML"
                 )
             else:
-                safe_err = html.escape(err or "Unknown error occurred.")
+                safe_err = service_error_html(err or "Unknown error occurred.")
                 await telegram_service.update_status_with_keyboard(
                     status_msg,
                     f"❌ <b>Audio Processing Failed:</b>\n{safe_err}\n\n"
                     f"Click below to retry the download or choose a different format:",
-                    reply_markup=get_retry_keyboard(retry_cb, back_cb)
+                    is_html=True, reply_markup=get_retry_keyboard(retry_cb, back_cb)
                 )
             return
 
@@ -313,7 +318,7 @@ async def cb_start_audio_download(callback: CallbackQuery) -> None:
                 status_message=status_msg
             )
         finally:
-            queue_manager.release_upload_slot(user_id)
+            await queue_manager.release_upload_slot(user_id)
 
         if sent:
             await db.update_download_status(download_id, "completed")
@@ -365,7 +370,7 @@ async def cb_start_audio_download(callback: CallbackQuery) -> None:
         await vanish_download_animation(anim_msg)
         task_registry.unregister(user_id, task=current_task)
         if acquired_slot:
-            queue_manager.release_download_slot(user_id)
+            await queue_manager.release_download_slot(user_id)
         if job_dir:
             from utils.disk_cleaner import cleanup_dir_async
             await cleanup_dir_async(job_dir)

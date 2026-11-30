@@ -309,7 +309,7 @@ class AsyncProgressReporter:
                     self.tracker.downloaded_bytes = self.tracker.total_bytes
                 card = self.tracker.render_download_card()
                 if card != self.tracker.last_rendered_text:
-                    await self.message.edit_text(card, parse_mode="Markdown", reply_markup=self.reply_markup)
+                    await self.message.edit_text(card, parse_mode="HTML", reply_markup=self.reply_markup)
             except Exception:
                 pass
 
@@ -531,7 +531,7 @@ class AsyncUploadProgressReporter:
                     self.tracker.uploaded_bytes = self.tracker.total_bytes
                 card = self.tracker.render_upload_card()
                 if card != self.tracker.last_rendered_text:
-                    await self.message.edit_text(card, parse_mode="Markdown")
+                    await self.message.edit_text(card, parse_mode="HTML")
             except Exception:
                 pass
 

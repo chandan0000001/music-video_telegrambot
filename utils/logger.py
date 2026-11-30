@@ -12,7 +12,7 @@ from typing import Iterable, Optional
 from config import LOGS_DIR, BOT_TOKEN, GMAIL_APP_PASSWORD, TELEGRAM_API_HASH
 
 # Regex matching standard Telegram Bot Tokens: e.g. 123456789:ABCdefGHIjklMNOpqrsTUVwxyz1234567
-TOKEN_REGEX = re.compile(r"\b\d{8,12}:[A-Za-z0-9_-]{35}\b")
+TOKEN_REGEX = re.compile(r"(?:(?<=bot)|(?<![A-Za-z0-9_]))\d{8,12}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])")
 _PLACEHOLDER_SECRETS = frozenset({
     "PASTE_NEW_REGENERATED_BOT_TOKEN_HERE",
     "YOUR_BOT_TOKEN_HERE",
@@ -25,6 +25,7 @@ def redact_secrets(text: str, extra_secrets: Iterable[str] = ()) -> str:
     if not text:
         return text
     masked = TOKEN_REGEX.sub("[REDACTED_BOT_TOKEN]", text)
+    masked = re.sub(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@", r"\1[REDACTED_PROXY]@", masked)
     for secret in extra_secrets:
         if secret and len(secret) >= 8 and secret not in _PLACEHOLDER_SECRETS and secret in masked:
             masked = masked.replace(secret, "[REDACTED_SECRET]")
@@ -50,20 +51,9 @@ class RedactingFilter(logging.Filter):
         return redact_secrets(text, self.secrets)
 
     def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.msg, str):
-            record.msg = self._scrub(record.msg)
-
-        if record.args:
-            if isinstance(record.args, dict):
-                record.args = {
-                    k: (self._scrub(v) if isinstance(v, str) else v)
-                    for k, v in record.args.items()
-                }
-            elif isinstance(record.args, tuple):
-                record.args = tuple(
-                    (self._scrub(arg) if isinstance(arg, str) else arg)
-                    for arg in record.args
-                )
+        # Render arguments before redaction, including exception/object arguments.
+        record.msg = self._scrub(record.getMessage())
+        record.args = ()
 
         if isinstance(record.exc_text, str):
             record.exc_text = self._scrub(record.exc_text)
@@ -84,16 +74,18 @@ class RedactingFormatter(logging.Formatter):
 
 def setup_logger(name: str = "music_bot", log_file: Optional[Path | str] = None) -> logging.Logger:
     """Configure and return root/application logger."""
-    logger = logging.getLogger(name)
-    if logger.handlers:
-        return logger
+    logger = logging.getLogger()
+    if any(getattr(h, "_music_bot_handler", False) for h in logger.handlers):
+        return logging.getLogger(name)
 
     logger.setLevel(logging.INFO)
     log_path = Path(log_file or (LOGS_DIR / "bot.log"))
 
     raw_gmail_pw = os.getenv("GMAIL_APP_PASSWORD", "").strip()
     runtime_secrets = [
-        s for s in (BOT_TOKEN, GMAIL_APP_PASSWORD, raw_gmail_pw, TELEGRAM_API_HASH or "")
+        s for s in (BOT_TOKEN, GMAIL_APP_PASSWORD, raw_gmail_pw, TELEGRAM_API_HASH or "",
+                    os.getenv("INSTAGRAM_SESSION_ID", ""), os.getenv("YTDLP_PROXY", ""),
+                    os.getenv("YOUTUBE_PROXIES", ""), os.getenv("YOUTUBE_COOKIES", ""))
         if s and len(s) >= 8 and s not in _PLACEHOLDER_SECRETS
     ]
 
@@ -126,7 +118,9 @@ def setup_logger(name: str = "music_bot", log_file: Optional[Path | str] = None)
     console_handler.addFilter(redactor)
     file_handler.addFilter(redactor)
 
+    console_handler._music_bot_handler = True
+    file_handler._music_bot_handler = True
     logger.addHandler(console_handler)
     logger.addHandler(file_handler)
 
-    return logger
+    return logging.getLogger(name)

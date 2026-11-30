@@ -27,7 +27,7 @@ def get_available_animations() -> list[Path]:
     if not ANIMATIONS_DIR.exists():
         return []
     files = list(ANIMATIONS_DIR.glob("*.mp4")) + list(ANIMATIONS_DIR.glob("*.gif"))
-    return [f for f in files if f.is_file() and f.stat().st_size > 0]
+    return [f for f in files if f.name != "countdown_30s.mp4" and f.is_file() and f.stat().st_size > 0]
 
 
 async def send_download_animation(bot: Bot, chat_id: int) -> Optional[Message]:

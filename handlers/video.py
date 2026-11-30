@@ -1,14 +1,16 @@
 """
 Video Download and FFmpeg Remuxing Handler
 """
+from utils.text_format import legacy_to_html, service_error_html
 import html
+from datetime import datetime, timezone
 from typing import Optional, Any
 import asyncio
 import logging
 from aiogram import Router, F
 from aiogram.types import CallbackQuery, Message
 
-from config import ADMIN_IDS, SUBSCRIPTION_PLANS, is_4k_capable_plan
+from config import ADMIN_IDS, SUBSCRIPTION_PLANS, is_4k_capable_plan, SUPPORTED_VIDEO_RESOLUTIONS
 from database import db
 from utils.callback_data import parse_callback
 from services.media_service import media_service
@@ -53,7 +55,7 @@ async def cb_choose_video_quality(callback: CallbackQuery) -> None:
 
     if not success or not info:
         if callback.message:
-            safe_err = html.escape(err or "Unknown error.")
+            safe_err = service_error_html(err or "Unknown error.")
             try:
                 await callback.message.edit_text(
                     f"❌ <b>Could not load video streams:</b>\n{safe_err}",
@@ -78,7 +80,7 @@ async def cb_choose_video_quality(callback: CallbackQuery) -> None:
     user_id = user.id if user else 0
     is_admin = user_id in ADMIN_IDS
     sub = await db.get_user_subscription(user_id)
-    has_active_sub = bool(sub and sub.get("is_active") and sub.get("today_remaining", 0) > 0)
+    has_active_sub = bool(sub and sub.get("is_active"))
 
     admin_banner = "👑 <b>Admin Access:</b> All resolutions unlocked (Free &amp; Unlimited)\n" if is_admin else (
         f"⚡ <b>VIP Pass Active ({html.escape(sub['plan_tier'].capitalize())}):</b> {sub['today_remaining']}/{sub['daily_limit']} HD videos remaining today\n" if has_active_sub else ""
@@ -151,11 +153,11 @@ async def _send_quota_exhausted_notice(callback: CallbackQuery, status_msg: Mess
     plan_name = sub.get("plan_tier", "").capitalize()
     limit_num = sub.get("daily_limit", 0)
     await status_msg.edit_text(
-        f"🎬 **Aaj ka quota khatam babu bhaiya! Pura internet aaj hi download karega kya? 😂**\n\n"
+        legacy_to_html(f"🎬 **Aaj ka quota khatam babu bhaiya! Pura internet aaj hi download karega kya? 😂**\n\n"
         f"You have used all **{limit_num} VIP videos** for today on your {plan_name} plan.\n\n"
-        f"💡 *Midnight (12:00 AM) ko quota reset hoga!*\n"
-        f"Standard qualities (144p - 720p HD) aur music downloads abhi bhi completely free hain!",
-        parse_mode="Markdown"
+        f"💡 *5:30 AM IST (00:00 UTC) ko quota reset hoga!*\n"
+        f"Standard qualities (144p - 720p HD) aur music downloads abhi bhi completely free hain!"),
+        parse_mode="HTML"
     )
     asyncio.create_task(vanish_status_message(status_msg, delay=90.0))
 
@@ -168,6 +170,9 @@ async def cb_start_video_download(callback: CallbackQuery) -> None:
         return
     video_id = parts[1]
     resolution = parts[2]
+    if resolution not in SUPPORTED_VIDEO_RESOLUTIONS or not resolution.removesuffix("p").isdigit():
+        await callback.answer("Unsupported video quality.", show_alert=True)
+        return
 
     user = callback.from_user
     user_id = user.id if user else 0
@@ -186,11 +191,12 @@ async def cb_start_video_download(callback: CallbackQuery) -> None:
         return
 
     quota_deducted = False
+    quota_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     # Check paywall for 1080p and higher resolutions (144p-720p is 100% Free)
-    if resolution in ("1080p", "1440p", "2160p"):
+    if int(resolution.removesuffix("p")) > 720:
         is_admin = user_id in ADMIN_IDS
         sub = await db.get_user_subscription(user_id)
-        needs_4k = resolution in ("1440p", "2160p")
+        needs_4k = int(resolution.removesuffix("p")) > 1080
         sub_active = bool(sub and sub.get("is_active"))
         tier_allows_res = bool(sub_active and (not needs_4k or is_4k_capable_plan(sub.get("plan_tier"))))
         has_active_sub = bool(tier_allows_res and sub.get("today_remaining", 0) > 0)
@@ -258,7 +264,10 @@ async def cb_start_video_download(callback: CallbackQuery) -> None:
         if cached and cached.get("title"):
             preserved_title = cached["title"]
 
-    await callback.answer(f"Starting {resolution} video download...")
+    try:
+        await callback.answer(f"Starting {resolution} video download...")
+    except Exception:
+        pass
     try:
         await status_msg.edit_text(f"⏳ <b>Starting {resolution} video download...</b>", parse_mode="HTML")
     except Exception:
@@ -270,7 +279,8 @@ async def cb_start_video_download(callback: CallbackQuery) -> None:
         user_id=user_id,
         bot=callback.bot,
         video_title=preserved_title,
-        quota_deducted=quota_deducted
+        quota_deducted=quota_deducted,
+        quota_date=quota_date
     )
 
 
@@ -282,7 +292,8 @@ async def execute_video_download_pipeline(
     bot=None,
     anim_msg: Optional[Message] = None,
     video_title: Optional[str] = None,
-    quota_deducted: bool = False
+    quota_deducted: bool = False,
+    quota_date: Optional[str] = None
 ) -> None:
     """Download, remux, and deliver video file with progress tracking."""
     if bot is None:
@@ -298,20 +309,24 @@ async def execute_video_download_pipeline(
         if quota_deducted and not quota_refunded:
             quota_refunded = True
             try:
-                await db.refund_subscription_video_quota(user_id)
+                await db.refund_subscription_video_quota(user_id, quota_date=quota_date)
             except Exception as qe:
                 logger.warning(f"Failed to refund video quota for user {user_id}: {qe}")
 
     # Record initial pending download in database
-    download_id = await db.record_download(
-        telegram_id=user_id,
-        media_title=video_title or f"YouTube_{video_id}",
-        source=canonical_url,
-        media_type="video",
-        selected_quality=resolution,
-        selected_format="mp4",
-        status="pending"
-    )
+    try:
+        download_id = await db.record_download(
+            telegram_id=user_id,
+            media_title=video_title or f"YouTube_{video_id}",
+            source=canonical_url,
+            media_type="video",
+            selected_quality=resolution,
+            selected_format="mp4",
+            status="pending"
+        )
+    except BaseException:
+        await _refund_quota_if_needed()
+        raise
 
     cancel_kb = get_cancel_download_keyboard(user_id)
     current_task = asyncio.current_task()
@@ -328,6 +343,7 @@ async def execute_video_download_pipeline(
         anim_msg = asyncio.create_task(send_download_animation(bot, chat_id))
 
     try:
+        job_dir = media_service._get_job_dir()
         media_title = video_title or f"YouTube Video ({video_id})"
         if not video_title and status_msg.text and "Title:" in status_msg.text:
             try:
@@ -340,7 +356,7 @@ async def execute_video_download_pipeline(
         if not can_start:
             await _refund_quota_if_needed()
             await vanish_download_animation(anim_msg)
-            await status_msg.edit_text(limit_msg, parse_mode="Markdown")
+            await status_msg.edit_text(legacy_to_html(limit_msg), parse_mode="HTML")
             return
 
         # Check server storage health asynchronously before accepting large jobs
@@ -350,11 +366,11 @@ async def execute_video_download_pipeline(
             await _refund_quota_if_needed()
             await vanish_download_animation(anim_msg)
             await status_msg.edit_text(
-                "⚠️ **Server Storage Busy**\n\n"
+                legacy_to_html("⚠️ **Server Storage Busy**\n\n"
                 "The server's media buffer is currently handling multiple large downloads. "
-                "Please retry in 1–2 minutes once active downloads complete!",
+                "Please retry in 1–2 minutes once active downloads complete!"),
                 reply_markup=get_retry_keyboard(retry_cb, back_cb),
-                parse_mode="Markdown"
+                parse_mode="HTML"
             )
             return
 
@@ -383,10 +399,11 @@ async def execute_video_download_pipeline(
 
         async def _video_status_cb(text: str) -> None:
             tracker.defer_updates(2.5)
-            await telegram_service.update_status(status_msg, text)
+            await telegram_service.update_status(status_msg, text, is_html=True)
 
         success, result, err, job_dir = await media_service.process_video(
             video_url=canonical_url,
+            job_dir=job_dir,
             resolution=resolution,
             tracker=tracker,
             status_callback=_video_status_cb,
@@ -395,7 +412,7 @@ async def execute_video_download_pipeline(
         await reporter.stop()
 
         if acquired_slot:
-            queue_manager.release_download_slot(user_id)
+            await queue_manager.release_download_slot(user_id)
             acquired_slot = False
 
         if not success or not result:
@@ -409,17 +426,17 @@ async def execute_video_download_pipeline(
                 or "file too large" in err.lower()
             ):
                 await status_msg.edit_text(
-                    err,
+                    service_error_html(err),
                     reply_markup=get_back_to_main_keyboard(),
                     parse_mode="HTML"
                 )
             else:
-                safe_err = html.escape(err or "Unknown error occurred.")
+                safe_err = service_error_html(err or "Unknown error occurred.")
                 await telegram_service.update_status_with_keyboard(
                     status_msg,
                     f"❌ <b>Video Processing Failed:</b>\n{safe_err}\n\n"
                     f"Click below to retry the download or choose a different quality:",
-                    reply_markup=get_retry_keyboard(retry_cb, back_cb)
+                    is_html=True, reply_markup=get_retry_keyboard(retry_cb, back_cb)
                 )
             return
 
@@ -437,7 +454,7 @@ async def execute_video_download_pipeline(
                 status_message=status_msg
             )
         finally:
-            queue_manager.release_upload_slot(user_id)
+            await queue_manager.release_upload_slot(user_id)
 
         if sent:
             await db.update_download_status(download_id, "completed")
@@ -492,7 +509,7 @@ async def execute_video_download_pipeline(
         await vanish_download_animation(anim_msg)
         task_registry.unregister(user_id, task=current_task)
         if acquired_slot:
-            queue_manager.release_download_slot(user_id)
+            await queue_manager.release_download_slot(user_id)
         if job_dir:
             from utils.disk_cleaner import cleanup_dir_async
             await cleanup_dir_async(job_dir)

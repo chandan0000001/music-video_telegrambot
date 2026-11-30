@@ -8,7 +8,7 @@ import logging
 from typing import Optional
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
-from aiogram.filters import Command
+from aiogram.filters import CommandStart, StateFilter, Command
 from aiogram.fsm.context import FSMContext
 
 from config import ADMIN_IDS, SUBSCRIPTION_PLANS
@@ -124,7 +124,7 @@ async def cmd_redeem_coupon(message: Message, state: FSMContext) -> None:
     await message.answer(prompt_text, reply_markup=get_coupon_menu_keyboard(), parse_mode="HTML")
 
 
-@router.message(UserStates.waiting_for_coupon)
+@router.message(UserStates.waiting_for_coupon, ~CommandStart(), ~F.text.startswith("/"))
 async def handle_coupon_input(message: Message, state: FSMContext) -> None:
     """Handle text input when user is entering coupon code."""
     code_input = (message.text or "").strip()
@@ -167,7 +167,7 @@ async def process_coupon_redemption(message: Message, code_input: str, state: FS
             inline_keyboard=[
                 [
                     InlineKeyboardButton(text="🔄 Try Another Code", callback_data="coupon:redeem"),
-                    InlineKeyboardButton(text="💎 Upgrade VIP", callback_data="menu:upgrade")
+                    InlineKeyboardButton(text="💎 Upgrade VIP", callback_data="menu:plan")
                 ],
                 [
                     InlineKeyboardButton(text="🔙 Main Menu", callback_data="menu:main")
@@ -316,12 +316,13 @@ async def display_coupons_list(message_or_cb: Message | CallbackQuery) -> None:
 
 
 @router.callback_query(F.data == "admin:coupons")
-async def cb_admin_coupons_hub(callback: CallbackQuery) -> None:
+async def cb_admin_coupons_hub(callback: CallbackQuery, state: FSMContext) -> None:
     """Admin dashboard coupon overview."""
     user = callback.from_user
     if not user or not is_admin(user.id):
         await callback.answer("⛔ Access Denied", show_alert=True)
         return
+    await state.clear()
     await display_coupons_list(callback)
 
 
@@ -370,7 +371,7 @@ async def cb_admin_coupon_create_prompt(callback: CallbackQuery, state: FSMConte
             await callback.message.answer(text, reply_markup=cancel_kb, parse_mode="HTML")
 
 
-@router.message(AdminStates.waiting_for_coupon_create)
+@router.message(AdminStates.waiting_for_coupon_create, ~CommandStart(), ~F.text.startswith("/"))
 async def handle_admin_coupon_create_input(message: Message, state: FSMContext) -> None:
     """Handle text input for coupon creation."""
     user = message.from_user
@@ -448,7 +449,7 @@ async def cb_admin_coupon_revoke_prompt(callback: CallbackQuery, state: FSMConte
             await callback.message.answer(text, reply_markup=cancel_kb, parse_mode="HTML")
 
 
-@router.message(AdminStates.waiting_for_coupon_revoke)
+@router.message(AdminStates.waiting_for_coupon_revoke, ~CommandStart(), ~F.text.startswith("/"))
 async def handle_admin_coupon_revoke_input(message: Message, state: FSMContext) -> None:
     """Handle text input for coupon revocation."""
     user = message.from_user

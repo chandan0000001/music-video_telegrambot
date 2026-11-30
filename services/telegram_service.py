@@ -2,6 +2,7 @@
 Telegram Delivery Service
 Encapsulates sending audio and video files using aiogram with error handling and status updates.
 """
+from utils.text_format import legacy_to_html
 import asyncio
 import logging
 from pathlib import Path
@@ -22,14 +23,15 @@ class TelegramService:
     """Manages Telegram file dispatching, live progress screens, and status updates."""
 
     @staticmethod
-    async def update_status(message: Message, text: str) -> None:
+    async def update_status(message: Message, text: str, *, is_html: bool = False) -> None:
         """Safely edit message text to show progress."""
+        text = text if is_html else legacy_to_html(text)
         try:
             await message.edit_text(text, parse_mode="HTML")
         except TelegramBadRequest as e:
             if "message is not modified" not in str(e).lower():
                 try:
-                    await message.edit_text(text, parse_mode="Markdown")
+                    await message.edit_text(text, parse_mode=None)
                 except TelegramBadRequest:
                     try:
                         await message.edit_text(text, parse_mode=None)
@@ -42,15 +44,17 @@ class TelegramService:
     async def update_status_with_keyboard(
         message: Message,
         text: str,
-        reply_markup: Optional[InlineKeyboardMarkup] = None
+        reply_markup: Optional[InlineKeyboardMarkup] = None,
+        *, is_html: bool = False
     ) -> None:
         """Safely edit message text and attach an inline keyboard (e.g. for retrying)."""
+        text = text if is_html else legacy_to_html(text)
         try:
             await message.edit_text(text, reply_markup=reply_markup, parse_mode="HTML")
         except TelegramBadRequest as e:
             if "message is not modified" not in str(e).lower():
                 try:
-                    await message.edit_text(text, reply_markup=reply_markup, parse_mode="Markdown")
+                    await message.edit_text(text, reply_markup=reply_markup, parse_mode=None)
                 except TelegramBadRequest:
                     try:
                         await message.edit_text(text, reply_markup=reply_markup, parse_mode=None)
@@ -156,8 +160,8 @@ class TelegramService:
                                 performer=artist[:64],
                                 duration=max(1, duration // total_parts),
                                 thumbnail=thumb_file,
-                                caption=caption,
-                                parse_mode="Markdown",
+                                caption=legacy_to_html(caption, limit=900),
+                                parse_mode="HTML",
                                 request_timeout=600
                             )
                         except TelegramRetryAfter as e:
@@ -170,8 +174,8 @@ class TelegramService:
                                 performer=artist[:64],
                                 duration=max(1, duration // total_parts),
                                 thumbnail=thumb_file,
-                                caption=caption,
-                                parse_mode="Markdown",
+                                caption=legacy_to_html(caption, limit=900),
+                                parse_mode="HTML",
                                 request_timeout=600
                             )
                     finally:
@@ -206,8 +210,8 @@ class TelegramService:
                 performer=artist[:64],
                 duration=duration,
                 thumbnail=thumb_file,
-                caption=f"🎵 *{title}*\n👤 *Artist:* {artist}",
-                parse_mode="Markdown",
+                caption=legacy_to_html(f"🎵 *{title}*\n👤 *Artist:* {artist}", limit=900),
+                parse_mode="HTML",
                 request_timeout=600
             )
             return True
@@ -333,13 +337,13 @@ class TelegramService:
                             await bot.send_video(
                                 chat_id=chat_id,
                                 video=part_video,
-                                caption=caption,
+                                caption=legacy_to_html(caption, limit=900),
                                 duration=part_dur,
                                 width=width,
                                 height=height,
                                 thumbnail=thumb_file,
                                 supports_streaming=True,
-                                parse_mode="Markdown",
+                                parse_mode="HTML",
                                 request_timeout=600
                             )
                         except TelegramRetryAfter as e:
@@ -348,13 +352,13 @@ class TelegramService:
                             await bot.send_video(
                                 chat_id=chat_id,
                                 video=part_video,
-                                caption=caption,
+                                caption=legacy_to_html(caption, limit=900),
                                 duration=part_dur,
                                 width=width,
                                 height=height,
                                 thumbnail=thumb_file,
                                 supports_streaming=True,
-                                parse_mode="Markdown",
+                                parse_mode="HTML",
                                 request_timeout=600
                             )
                     finally:
@@ -386,13 +390,13 @@ class TelegramService:
             await bot.send_video(
                 chat_id=chat_id,
                 video=video_file,
-                caption=f"🎬 *{title}*\n📺 *Resolution:* {height}p",
+                caption=legacy_to_html(f"🎬 *{title}*\n📺 *Resolution:* {height}p", limit=900),
                 duration=duration,
                 width=width,
                 height=height,
                 thumbnail=thumb_file,
                 supports_streaming=True,
-                parse_mode="Markdown",
+                parse_mode="HTML",
                 request_timeout=600
             )
             return True
@@ -434,13 +438,13 @@ class TelegramService:
                         await bot.send_video(
                             chat_id=chat_id,
                             video=comp_video,
-                            caption=f"🎬 *{title}*\n📺 *Resolution:* {height}p (Optimized for Telegram Cloud)",
+                            caption=legacy_to_html(f"🎬 *{title}*\n📺 *Resolution:* {height}p (Optimized for Telegram Cloud)", limit=900),
                             duration=duration,
                             width=width,
                             height=height,
                             thumbnail=thumb_file,
                             supports_streaming=True,
-                            parse_mode="Markdown",
+                            parse_mode="HTML",
                             request_timeout=600
                         )
                         return True

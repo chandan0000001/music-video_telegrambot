@@ -29,7 +29,7 @@ async def render_user_history(user_id: int) -> str:
     if searches:
         for idx, s in enumerate(searches, start=1):
             date_part = format_ist(s.get("searched_at"))
-            q_clean = html.escape(s.get("search_query", ""))
+            q_clean = html.escape(s.get("search_query", "")[:150])
             lines.append(f"{idx}. <code>{q_clean}</code> — <i>{date_part}</i>")
     else:
         lines.append("<i>No search history recorded yet.</i>")
@@ -38,11 +38,11 @@ async def render_user_history(user_id: int) -> str:
     if downloads:
         for idx, d in enumerate(downloads, start=1):
             date_part = format_ist(d.get("created_at"))
-            status_icon = "✅" if d["status"] == "completed" else ("❌" if d["status"] == "failed" else "⏳")
+            status_icon = "✅" if d["status"] == "completed" else ("❌" if d["status"] == "failed" else ("🚫" if d["status"] == "cancelled" else "⏳"))
             media_type = d.get("media_type", "media").capitalize()
             quality = d.get("selected_quality", "")
             format_ = d.get("selected_format", "").upper()
-            title = html.escape(d.get("media_title", "Unknown Title"))
+            title = html.escape(d.get("media_title", "Unknown Title")[:150])
             lines.append(
                 f"{idx}. {status_icon} <b>{title}</b>\n"
                 f"   └ {media_type} ({format_} {quality}) — <i>{date_part}</i>"
@@ -72,12 +72,6 @@ async def cmd_history(message: Message) -> None:
                 parse_mode="HTML"
             )
             from utils.selection_session import selection_session_manager
-            await selection_session_manager.register_session(
-                bot=message.bot,
-                user_id=user.id,
-                chat_id=user.id,
-                message_id=getattr(sent, "message_id", None)
-            )
             await message.answer("🔒 Sent your personal history to your private DM.")
         except Exception:
             await message.answer("🔒 Personal history is private — please open our private chat and run /history.")
@@ -90,12 +84,6 @@ async def cmd_history(message: Message) -> None:
     )
     from utils.selection_session import selection_session_manager
     chat_id = getattr(chat, "id", getattr(user, "id", 0)) if user else 0
-    await selection_session_manager.register_session(
-        bot=message.bot,
-        user_id=user.id,
-        chat_id=chat_id,
-        message_id=getattr(sent, "message_id", None)
-    )
 
 
 @router.callback_query(F.data == "menu:history")
@@ -137,9 +125,3 @@ async def cb_history(callback: CallbackQuery) -> None:
                 parse_mode="HTML"
             )
         from utils.selection_session import selection_session_manager
-        await selection_session_manager.register_session(
-            bot=callback.bot,
-            user_id=user.id,
-            chat_id=callback.message.chat.id,
-            message_id=sent_msg.message_id if sent_msg else callback.message.message_id
-        )

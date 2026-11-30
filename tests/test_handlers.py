@@ -366,7 +366,7 @@ def test_get_utr_check_again_keyboard_has_reenter_button():
 
     kb = get_utr_check_again_keyboard("ORD_12345", "630561788929")
     callbacks = [btn.callback_data for row in kb.inline_keyboard for btn in row if btn.callback_data]
-    assert "recheck_utr:ORD_12345:630561788929" in callbacks
+    assert "recheck_utr:ORD_12345" in callbacks
     assert "submit_utr:ORD_12345" in callbacks
 
 
@@ -450,7 +450,7 @@ async def test_all_subscription_prices_and_test_user_flow():
     assert paid_order["status"] == "paid"
     sub_activated = await db.get_user_subscription(test_user_id)
     assert sub_activated["is_active"] is True
-    assert sub_activated["plan_tier"] == "pro"
+    assert sub_activated["plan_tier"] == "max"  # A lower-tier purchase extends the existing MAX pass.
 
     # 4. Deactivate All Subscriptions
     count = await db.deactivate_all_subscriptions()

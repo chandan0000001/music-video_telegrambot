@@ -75,7 +75,8 @@ AWS_METADATA_IPS = frozenset({
 def _is_disallowed_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """Helper to detect private, loopback, reserved, link-local, multicast, or cloud metadata IPs."""
     if (
-        ip.is_private
+        not ip.is_global
+        or ip.is_private
         or ip.is_loopback
         or ip.is_reserved
         or ip.is_link_local
@@ -112,10 +113,14 @@ def is_safe_url(url: str) -> bool:
         if scheme not in ("http", "https"):
             return False
 
+        if parsed.username is not None or parsed.password is not None or "\\" in parsed.netloc or "@" in parsed.netloc:
+            return False
+        _ = parsed.port  # Reject malformed ports.
         hostname = parsed.hostname
         if not hostname:
             return False
 
+        hostname = hostname.split("%", 1)[0]
         lower_host = hostname.lower()
 
         # Immediate filter for common local hostnames and metadata endpoints
@@ -142,9 +147,6 @@ def is_safe_url(url: str) -> bool:
                 if _is_disallowed_ip(resolved_ip):
                     return False
         except (socket.gaierror, socket.herror, TimeoutError, OSError):
-            # In offline or restricted network test environments, allow known public domains
-            if lower_host in ALLOWED_YOUTUBE_DOMAINS or lower_host in TWITTER_DOMAINS or lower_host in INSTAGRAM_DOMAINS:
-                return True
             return False
 
         return True
@@ -185,7 +187,7 @@ def extract_youtube_id(url: str) -> Optional[str]:
 
         # youtube.com/shorts/<video_id> or /v/<video_id> or /embed/<video_id> or /track/<video_id>
         path_parts = parsed.path.strip("/").split("/")
-        if len(path_parts) >= 2 and path_parts[0] in ("shorts", "v", "embed", "track"):
+        if len(path_parts) >= 2 and path_parts[0] in ("shorts", "v", "embed", "track", "live"):
             if YOUTUBE_ID_PATTERN.match(path_parts[1]):
                 return path_parts[1]
 
@@ -250,6 +252,9 @@ def extract_twitter_info(url: str) -> Optional[Tuple[str, str]]:
         domain = (parsed.netloc or "").lower().split(":")[0]
         if domain not in TWITTER_DOMAINS:
             return None
+        web_match = re.fullmatch(r"/i/web/status/([0-9]+)/?", parsed.path)
+        if web_match:
+            return "i", web_match.group(1)
         match = TWITTER_STATUS_PATTERN.match(parsed.path)
         if match:
             return match.group(1), match.group(2)
@@ -360,7 +365,7 @@ def sanitize_filename(name: str, max_length: int = 100) -> str:
     # Replace path separators and forbidden characters with underscore
     clean = FORBIDDEN_FILENAME_CHARS.sub("_", name)
     # Prevent traversal
-    clean = clean.replace("..", "_").strip(" ._")
+    clean = clean.replace("..", "_").strip(" ._-")
 
     if not clean:
         clean = "media"
@@ -398,7 +403,6 @@ def classify_media_restriction(error_text: Optional[str]) -> Optional[Tuple[str,
 
     # 1. Members-Only / Subscriber-Only Category
     members_keywords = [
-        "member",
         "members-only",
         "members only",
         "members on level",
@@ -410,7 +414,7 @@ def classify_media_restriction(error_text: Optional[str]) -> Optional[Tuple[str,
         "close friends",
         "sponsorship"
     ]
-    if any(k in err for k in members_keywords):
+    if re.search(r"\bmembers?[- ]only\b", err) or any(k in err for k in members_keywords):
         notice = (
             "🔒 <b>Access Restricted: Members-Only Category</b>\n\n"
             "⚠️ This content belongs to a <b>Members-Only</b> or <b>Subscriber-Only</b> category.\n\n"
@@ -506,10 +510,6 @@ def is_cancel_intent(text: str) -> bool:
     if clean in simple_cancels:
         return True
 
-    # Prefix matches like "cancel ...", "close ...", "exit ..."
-    for prefix in ("cancel", "stop", "close", "exit", "back to"):
-        if clean.startswith(prefix + " ") or clean == prefix:
-            return True
 
     # Normalize punctuation and extra spaces
     norm = re.sub(r"[^\w\s]", " ", clean)

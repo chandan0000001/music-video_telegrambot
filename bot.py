@@ -18,6 +18,7 @@ from services.mtproto_service import mtproto_service
 
 # Initialize logger
 logger = setup_logger("music_bot")
+_background_tasks: set[asyncio.Task] = set()
 
 
 async def daily_quota_reset_task() -> None:
@@ -70,9 +71,9 @@ async def on_startup(bot: Bot) -> None:
     from utils.queue_manager import queue_manager
     from utils.selection_session import selection_session_manager
     await purge_stale_temp_files_async()
-    asyncio.create_task(periodic_disk_cleaner_task())
-    asyncio.create_task(daily_quota_reset_task())
-    asyncio.create_task(selection_session_manager.periodic_cleaner_task())
+    _background_tasks.add(asyncio.create_task(periodic_disk_cleaner_task()))
+    _background_tasks.add(asyncio.create_task(daily_quota_reset_task()))
+    _background_tasks.add(asyncio.create_task(selection_session_manager.periodic_cleaner_task()))
     queue_manager.start_worker()
     logger.info("Storage Cleaner, Quota Reset Cron, Session Expiry Watcher, and Queue Manager started.")
 
@@ -111,6 +112,14 @@ async def on_startup(bot: Bot) -> None:
 async def on_shutdown(bot: Bot) -> None:
     """Graceful shutdown: close MTProto, HTTP client pool, DB pool, and Bot session."""
     logger.info("Shutting down bot and closing network sessions...")
+    from utils.queue_manager import queue_manager
+    tasks = set(_background_tasks) | queue_manager._bg_tasks
+    if queue_manager._queue_worker_task:
+        tasks.add(queue_manager._queue_worker_task)
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    _background_tasks.clear()
     try:
         await mtproto_service.stop()
     finally:
@@ -161,7 +170,6 @@ async def main() -> None:
 
     # Register Lifecycle Hooks
     dp.startup.register(on_startup)
-    dp.shutdown.register(on_shutdown)
 
     # Start Long Polling
     try:

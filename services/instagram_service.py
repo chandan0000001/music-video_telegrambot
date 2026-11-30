@@ -20,6 +20,7 @@ from config import (
     get_instagram_cookie_file,
     INSTAGRAM_SESSION_ID,
     YTDLP_PROXY,
+    MAX_UPLOAD_SIZE_BYTES,
     MAX_CAROUSEL_ITEMS,
     MAX_CAROUSEL_TOTAL_BYTES,
     CAROUSEL_CONCURRENCY,
@@ -107,7 +108,7 @@ class InstagramService:
                 clean_user = clean_user.rstrip("/").split("/")[-1]
         clean_user = clean_user.strip("/").strip()
 
-        if not clean_user:
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.]{0,29}", clean_user) or ".." in clean_user:
             return False, None, "⚠️ Invalid username provided."
 
         # Strategy 1: Instagram Official Web Client API (web_profile_info)
@@ -230,7 +231,8 @@ class InstagramService:
         loop = asyncio.get_event_loop()
 
         def _sync():
-            opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True}
+            opts = {
+                "ignoreconfig": True, "quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True}
             cookie_file = get_instagram_cookie_file()
             if cookie_file:
                 opts["cookiefile"] = str(cookie_file)
@@ -636,6 +638,7 @@ class InstagramService:
                     return super()._extract_product(product_info, video_id, get_comments)
 
             ydl_opts = {
+                "ignoreconfig": True,
                 "quiet": True,
                 "no_warnings": True,
                 "skip_download": True,
@@ -814,6 +817,7 @@ class InstagramService:
                 url,
                 dest_path,
                 timeout_seconds=60.0,
+                max_bytes=MAX_UPLOAD_SIZE_BYTES,
                 chunk_size=256 * 1024,
                 on_chunk=_on_chunk if tracker else None,
             )
@@ -882,7 +886,7 @@ class InstagramService:
                     clean_id = m.group(1)
 
         clean_id = clean_id.strip("/").strip()
-        if not clean_id:
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", clean_id):
             return False, None, "⚠️ Invalid Instagram audio link or ID provided."
 
         # Strategy 1: Official Instagram Web API (clips/music)
@@ -1081,7 +1085,8 @@ class InstagramService:
         if not audio_url:
             return False, None, None, "No audio download URL found."
 
-        audio_id = audio_info.get("id", "track")
+        from utils.validators import sanitize_filename
+        audio_id = sanitize_filename(str(audio_info.get("id", "track")))
         temp_dest = job_dir / f"ig_audio_raw_{audio_id}.mp3"
 
         ok = await self.download_file(audio_url, temp_dest, tracker=tracker)
@@ -1106,6 +1111,15 @@ class InstagramService:
         final_dest = job_dir / final_filename
 
         from services.ffmpeg_service import ffmpeg_service
+        probe = await ffmpeg_service.probe_media(temp_dest)
+        codec = next((stream.get("codec_name") for stream in (probe or {}).get("streams", [])
+                      if stream.get("codec_type") == "audio"), None)
+        if codec != "mp3":
+            converted = job_dir / "ig_audio_converted.mp3"
+            if not await ffmpeg_service.convert_audio(temp_dest, converted, "mp3", "320"):
+                return False, None, thumb_path, "Could not convert Instagram audio to MP3."
+            temp_dest.unlink(missing_ok=True)
+            temp_dest = converted
         try:
             tagged_ok = await ffmpeg_service.embed_audio_metadata(
                 input_path=temp_dest,

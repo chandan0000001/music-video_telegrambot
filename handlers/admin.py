@@ -9,7 +9,7 @@ import asyncio
 import logging
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, BufferedInputFile
-from aiogram.filters import Command
+from aiogram.filters import CommandStart, StateFilter, Command
 from aiogram.fsm.context import FSMContext
 
 from config import ADMIN_IDS
@@ -468,7 +468,7 @@ async def cb_admin_lookup(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
 
 
-@router.message(AdminStates.waiting_for_user_lookup_id)
+@router.message(AdminStates.waiting_for_user_lookup_id, ~CommandStart(), ~F.text.startswith("/"))
 async def process_user_lookup_id(message: Message, state: FSMContext) -> None:
     """Process user ID sent in response to lookup prompt."""
     await state.clear()
@@ -530,7 +530,7 @@ MAX_BROADCAST_LENGTH = 1000
 MAX_BROADCAST_MEDIA_BYTES = 30 * 1024 * 1024  # 30 MB maximum size limit
 
 
-@router.message(AdminStates.waiting_for_broadcast_text)
+@router.message(AdminStates.waiting_for_broadcast_text, ~CommandStart(), ~F.text.startswith("/"))
 async def process_broadcast_text(message: Message, state: FSMContext) -> None:
     """Handle broadcast message content (text, photo, video, audio, etc.) from admin."""
     user = message.from_user
@@ -968,7 +968,11 @@ async def cmd_admin_activate_sub(message: Message) -> None:
         plan_key = rem_tokens[0].lower()
 
     await db.add_or_update_user(target_uid, username=None, first_name=None)
-    result = await db.activate_subscription(target_uid, plan_key, custom_days)
+    try:
+        result = await db.activate_subscription(target_uid, plan_key, custom_days)
+    except ValueError as exc:
+        await message.answer(html.escape(str(exc)), parse_mode="HTML")
+        return
 
     plan_display = get_tier_badge(result.get("plan_tier"))
     exp_ist = format_ist(result.get("expiry_date"))
@@ -1105,6 +1109,9 @@ async def handle_admin_config_files(message: Message) -> None:
         return
 
     file_name = doc.file_name.lower()
+    if doc.file_size is None or doc.file_size > 1024 * 1024:
+        await message.answer("Configuration files must be at most 1 MB.")
+        return
     is_cookie_upload = (
         file_name in ("cookies.txt", "cookie.txt")
         or (file_name.startswith("www.youtube.com_cookies") and file_name.endswith(".txt"))

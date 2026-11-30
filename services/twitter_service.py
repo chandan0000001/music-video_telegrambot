@@ -16,6 +16,7 @@ import yt_dlp
 
 from config import (
     TEMP_DIR,
+    MAX_UPLOAD_SIZE_BYTES,
     MAX_CAROUSEL_TOTAL_BYTES,
     CAROUSEL_CONCURRENCY,
 )
@@ -307,6 +308,7 @@ class TwitterService:
     def _fallback_extract_with_ytdlp(self, url: str) -> Tuple[bool, List[Dict[str, Any]], Optional[str]]:
         """Fallback extractor using yt-dlp for video extraction with fast timeout protection."""
         ydl_opts = {
+            "ignoreconfig": True,
             "quiet": True,
             "no_warnings": True,
             "skip_download": True,
@@ -386,6 +388,7 @@ class TwitterService:
                 url,
                 dest_path,
                 timeout_seconds=60.0,
+                max_bytes=MAX_UPLOAD_SIZE_BYTES,
                 chunk_size=256 * 1024,
                 on_chunk=_on_chunk if tracker else None,
             )

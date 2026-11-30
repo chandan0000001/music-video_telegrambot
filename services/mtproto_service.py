@@ -4,6 +4,7 @@ Uploads files up to 2000 MB (2 GB) directly to Telegram Data Centers using nativ
 Bypasses the 50 MB HTTP Bot API limit without requiring file splitting or lossy compression.
 """
 import asyncio
+from utils.text_format import legacy_to_html
 import logging
 from pathlib import Path
 from typing import Optional
@@ -94,7 +95,8 @@ class MTProtoService:
             return False
 
         file_size_bytes = file_path.stat().st_size
-        caption = f"🎬 **{title}**\n📺 **Resolution:** {height}p\n⚡ Delivered via High-Speed MTProto (2 GB Mode)"
+        from hydrogram.enums import ParseMode
+        caption = legacy_to_html(f"🎬 **{title}**\n📺 **Resolution:** {height}p\n⚡ Delivered via High-Speed MTProto (2 GB Mode)", limit=900)
 
         upload_tracker = None
         upload_reporter = None
@@ -118,6 +120,7 @@ class MTProtoService:
                 chat_id=chat_id,
                 video=str(file_path),
                 caption=caption,
+                parse_mode=ParseMode.HTML,
                 duration=duration,
                 width=width,
                 height=height,
@@ -148,7 +151,8 @@ class MTProtoService:
             return False
 
         file_size_bytes = file_path.stat().st_size
-        caption = f"🎵 **{title}**\n👤 **Artist:** {artist}\n⚡ Delivered via High-Speed MTProto (2 GB Mode)"
+        from hydrogram.enums import ParseMode
+        caption = legacy_to_html(f"🎵 **{title}**\n👤 **Artist:** {artist}\n⚡ Delivered via High-Speed MTProto (2 GB Mode)", limit=900)
 
         upload_tracker = None
         upload_reporter = None
@@ -172,6 +176,7 @@ class MTProtoService:
                 chat_id=chat_id,
                 audio=str(file_path),
                 caption=caption,
+                parse_mode=ParseMode.HTML,
                 title=title[:64],
                 performer=artist[:64],
                 duration=duration,

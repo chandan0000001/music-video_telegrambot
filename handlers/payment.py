@@ -3,14 +3,16 @@ Payment and Subscription Router for Google Pay UPI
 Handles paywall selection, dynamic QR generation (10-min validity), 12-digit UTR submission,
 and automated verification with permanent admin proof logging.
 """
+from utils.text_format import legacy_to_html
 import re
 import time
 import asyncio
 import logging
+from typing import Optional
 from pathlib import Path
 from datetime import datetime, timezone
 from aiogram import Router, F
-from aiogram.filters import Command
+from aiogram.filters import CommandStart, StateFilter, Command
 from aiogram.types import Message, CallbackQuery, BufferedInputFile, FSInputFile
 from aiogram.fsm.context import FSMContext
 
@@ -163,7 +165,7 @@ async def cb_select_payment_plan(callback: CallbackQuery) -> None:
     if not can_create:
         await callback.answer("Please finish or cancel your pending order first.", show_alert=True)
         if callback.message:
-            await callback.message.answer(block_reason, parse_mode="Markdown")
+            await callback.message.answer(legacy_to_html(block_reason), parse_mode="HTML")
         return
 
     # Answer callback immediately if user passed validation to avoid Telegram spinner hang during QR/metadata setup
@@ -228,9 +230,9 @@ async def cb_select_payment_plan(callback: CallbackQuery) -> None:
             pass
         qr_msg = await callback.message.answer_photo(
             photo=qr_file,
-            caption=caption,
+            caption=legacy_to_html(caption, limit=900),
             reply_markup=get_payment_qr_keyboard(order_id, upi_uri),
-            parse_mode="Markdown"
+            parse_mode="HTML"
         )
         _track_order_ui_message(order_id, callback.message.chat.id, qr_msg.message_id, kind="qr")
         await selection_session_manager.register_session(
@@ -310,9 +312,9 @@ async def cb_prompt_utr_submission(callback: CallbackQuery, state: FSMContext) -
     )
     if callback.message:
         prompt_msg = await callback.message.answer(
-            prompt,
+            legacy_to_html(prompt),
             reply_markup=get_utr_input_keyboard(order_id),
-            parse_mode="Markdown"
+            parse_mode="HTML"
         )
         _track_order_ui_message(order_id, callback.message.chat.id, prompt_msg.message_id, kind="prompt")
     await callback.answer()
@@ -378,7 +380,7 @@ async def cb_cancel_order(callback: CallbackQuery, state: FSMContext) -> None:
                 f"Select a genuinely available resolution below (low to high):"
             )
             await callback.message.answer(
-                text=text,
+                text=legacy_to_html(text),
                 reply_markup=get_video_quality_keyboard(
                     video_id=media_id,
                     available_resolutions=resolutions,
@@ -386,7 +388,7 @@ async def cb_cancel_order(callback: CallbackQuery, state: FSMContext) -> None:
                     has_active_sub=has_active_sub,
                     plan_tier=sub.get("plan_tier") if sub else None,
                 ),
-                parse_mode="Markdown"
+                parse_mode="HTML"
             )
             await callback.answer("Order cancelled. Returned to video options.")
             return
@@ -458,10 +460,10 @@ async def process_utr_submission(message: Message, state: FSMContext, order_id: 
         selection_session_manager.clear_session(user_id)
         await _cleanup_order_ui_messages(message.bot, order_id)
         await message.answer(
-            "✅ **Order Already Paid**\n\n"
+            legacy_to_html("✅ **Order Already Paid**\n\n"
             f"Order `{order_id}` has already been verified and completed.\n"
-            "If you want to start a new transaction, please generate a fresh QR.",
-            parse_mode="Markdown",
+            "If you want to start a new transaction, please generate a fresh QR."),
+            parse_mode="HTML",
         )
         return
 
@@ -472,10 +474,10 @@ async def process_utr_submission(message: Message, state: FSMContext, order_id: 
         selection_session_manager.clear_session(user_id)
         await _cleanup_order_ui_messages(message.bot, order_id)
         await message.answer(
-            "❌ **Order Expired**\n\n"
+            legacy_to_html("❌ **Order Expired**\n\n"
             "The 10-minute validity period for this order has elapsed.\n"
-            "Please select the plan or donation amount again to generate a fresh QR code.",
-            parse_mode="Markdown"
+            "Please select the plan or donation amount again to generate a fresh QR code."),
+            parse_mode="HTML"
         )
         return
 
@@ -484,9 +486,9 @@ async def process_utr_submission(message: Message, state: FSMContext, order_id: 
         selection_session_manager.clear_session(user_id)
         await _cleanup_order_ui_messages(message.bot, order_id)
         await message.answer(
-            "❌ **QR / Order Invalid**\n\n"
-            f"Order `{order_id}` is no longer active (`{status}`). Please generate a fresh QR.",
-            parse_mode="Markdown",
+            legacy_to_html("❌ **QR / Order Invalid**\n\n"
+            f"Order `{order_id}` is no longer active (`{status}`). Please generate a fresh QR."),
+            parse_mode="HTML",
         )
         return
 
@@ -496,7 +498,7 @@ async def process_utr_submission(message: Message, state: FSMContext, order_id: 
     if is_banned:
         await state.clear()
         await _cleanup_order_ui_messages(message.bot, order_id)
-        await message.answer(ban_msg, parse_mode="Markdown")
+        await message.answer(legacy_to_html(ban_msg), parse_mode="HTML")
         return
 
     # Vanish QR code photo and UTR input prompt immediately on UTR submission
@@ -527,8 +529,8 @@ async def process_utr_submission(message: Message, state: FSMContext, order_id: 
 
     if not checking_msg:
         checking_msg = await message.answer(
-            f"⏳ *Queued UTR* `{text}` *for synchronized payment verification (30s)...*",
-            parse_mode="Markdown"
+            legacy_to_html(f"⏳ *Queued UTR* `{text}` *for synchronized payment verification (30s)...*"),
+            parse_mode="HTML"
         )
         is_video_msg = False
 
@@ -537,9 +539,11 @@ async def process_utr_submission(message: Message, state: FSMContext, order_id: 
     verified = False
     msg = ""
 
+    first_check = True
     while True:
-        verified, msg = await payment_service.verify_order_utr(order_id, text)
-        if verified or _is_hard_payment_block(msg):
+        verified, msg = await payment_service.verify_order_utr(order_id, text, user_submission=first_check)
+        first_check = False
+        if verified or _is_hard_payment_block(msg) or "auto-verification is disabled" in msg:
             break
         elapsed = time.monotonic() - start_time
         if elapsed >= total_wait:
@@ -559,15 +563,16 @@ async def process_utr_submission(message: Message, state: FSMContext, order_id: 
                 await checking_msg.delete()
             except Exception:
                 pass
-            await message.answer(verified_text, parse_mode="Markdown")
+            await message.answer(legacy_to_html(verified_text), parse_mode="HTML")
         else:
-            await checking_msg.edit_text(verified_text, parse_mode="Markdown")
+            await checking_msg.edit_text(legacy_to_html(verified_text), parse_mode="HTML")
 
         if not already_fulfilled:
             # Notify Admin with permanent proof receipt
             await notify_admin_payment_proof(message.bot, order, text, user_name, user_id, auto_verified=True)
             # Dispatch video fulfillment or subscription activation
-            await fulfill_paid_order(message, order)
+            fulfillment_msg = await message.answer("⏳ Preparing your purchase…")
+            await fulfill_paid_order(fulfillment_msg, order)
     elif _is_hard_payment_block(msg):
         block_text = f"❌ **Payment Verification Blocked**\n\n{msg}"
         if is_video_msg:
@@ -575,9 +580,9 @@ async def process_utr_submission(message: Message, state: FSMContext, order_id: 
                 await checking_msg.delete()
             except Exception:
                 pass
-            await message.answer(block_text, parse_mode="Markdown")
+            await message.answer(legacy_to_html(block_text), parse_mode="HTML")
         else:
-            await checking_msg.edit_text(block_text, parse_mode="Markdown")
+            await checking_msg.edit_text(legacy_to_html(block_text), parse_mode="HTML")
     else:
         # After 30s without automatic bank confirmation -> Payment Under Review
         review_text = (
@@ -609,7 +614,7 @@ async def process_utr_submission(message: Message, state: FSMContext, order_id: 
             await alert_admin_unverified_payment(message.bot, order, text, user_name, user_id)
 
 
-@router.message(UserStates.waiting_for_utr)
+@router.message(UserStates.waiting_for_utr, ~CommandStart(), ~F.text.startswith("/"))
 async def handle_utr_input(message: Message, state: FSMContext) -> None:
     """Handle 12-digit UTR text sent by user and request payment review."""
     text = (message.text or "").strip()
@@ -647,7 +652,11 @@ async def cb_recheck_utr(callback: CallbackQuery, state: FSMContext) -> None:
         await callback.answer("Invalid payment request.", show_alert=True)
         return
     order_id = parts[1]
-    utr = parts[2]
+    stored_order = await db.get_order(order_id)
+    utr = (stored_order or {}).get("utr_number") or (parts[2] if len(parts) == 3 else "")
+    if not utr:
+        await callback.answer("No submitted UTR found. Please submit it first.", show_alert=True)
+        return
 
     order = await db.get_order(order_id)
     if not order or not callback.from_user or order.get("telegram_id") != callback.from_user.id:
@@ -663,11 +672,11 @@ async def cb_recheck_utr(callback: CallbackQuery, state: FSMContext) -> None:
             if callback.message:
                 try:
                     await callback.message.edit_text(
-                        "✅ **Order Already Fulfilled!**\n\n"
+                        legacy_to_html("✅ **Order Already Fulfilled!**\n\n"
                         f"• **Order ID:** `{order_id}`\n"
                         f"• **Amount:** `₹{order['amount_inr']:.2f}`\n\n"
-                        "Your access or media for this order has already been delivered.",
-                        parse_mode="Markdown"
+                        "Your access or media for this order has already been delivered."),
+                        parse_mode="HTML"
                     )
                 except Exception:
                     pass
@@ -675,8 +684,8 @@ async def cb_recheck_utr(callback: CallbackQuery, state: FSMContext) -> None:
 
         if callback.message:
             await callback.message.edit_text(
-                _verified_banner_text(order, utr),
-                parse_mode="Markdown"
+                legacy_to_html(_verified_banner_text(order, utr)),
+                parse_mode="HTML"
             )
             await fulfill_paid_order(callback.message, order)
         return
@@ -705,13 +714,13 @@ async def cb_recheck_utr(callback: CallbackQuery, state: FSMContext) -> None:
     if is_banned:
         await callback.answer("Payment verification temporarily restricted.", show_alert=True)
         if callback.message:
-            await callback.message.answer(ban_msg, parse_mode="Markdown")
+            await callback.message.answer(legacy_to_html(ban_msg), parse_mode="HTML")
         return
 
     if callback.message:
         await callback.message.edit_text(
-            f"🔄 *Checking approval for UTR* `{utr}`...",
-            parse_mode="Markdown"
+            legacy_to_html(f"🔄 *Checking approval for UTR* `{utr}`..."),
+            parse_mode="HTML"
         )
 
     verified, msg = await payment_service.verify_order_utr(order_id, utr)
@@ -721,8 +730,8 @@ async def cb_recheck_utr(callback: CallbackQuery, state: FSMContext) -> None:
         await _cleanup_order_ui_messages(callback.bot, order_id)
         if callback.message:
             await callback.message.edit_text(
-                _verified_banner_text(order, utr),
-                parse_mode="Markdown"
+                legacy_to_html(_verified_banner_text(order, utr)),
+                parse_mode="HTML"
             )
             await notify_admin_payment_proof(callback.bot, order, utr, user_name, user_id, auto_verified=True)
             await fulfill_paid_order(callback.message, order)
@@ -732,8 +741,8 @@ async def cb_recheck_utr(callback: CallbackQuery, state: FSMContext) -> None:
         await callback.answer("Verification blocked.", show_alert=True)
         if callback.message:
             await callback.message.edit_text(
-                f"❌ **Payment Verification Blocked**\n\n{msg}",
-                parse_mode="Markdown"
+                legacy_to_html(f"❌ **Payment Verification Blocked**\n\n{msg}"),
+                parse_mode="HTML"
             )
     else:
         await callback.answer("Still under review by administrator.", show_alert=True)
@@ -763,13 +772,17 @@ async def cb_admin_force_approve(callback: CallbackQuery) -> None:
         await callback.answer("Unauthorized.", show_alert=True)
         return
 
-    parts = await parse_callback(callback, "admin_approve", 3)
+    parts = await parse_callback(callback, "admin_approve", (2, 3))
     if parts is None:
         return
     order_id = parts[1]
-    utr = parts[2]
+    stored_order = await db.get_order(order_id)
+    utr = (stored_order or {}).get("utr_number") or (parts[2] if len(parts) == 3 else "")
+    if not utr:
+        await callback.answer("No submitted UTR found. Please submit it first.", show_alert=True)
+        return
 
-    order = await db.mark_order_paid(order_id, utr)
+    order = await db.mark_order_paid(order_id, utr, allow_late_pending=True)
     if not order:
         await callback.answer(
             "❌ Order cannot be approved (not found, expired, or UTR already claimed).",
@@ -782,11 +795,11 @@ async def cb_admin_force_approve(callback: CallbackQuery) -> None:
         if callback.message:
             try:
                 await callback.message.edit_text(
-                    f"ℹ️ **Order** `{order_id}` **Already Fulfilled**\n"
+                    legacy_to_html(f"ℹ️ **Order** `{order_id}` **Already Fulfilled**\n"
                     f"• UTR: `{utr}`\n"
                     f"• User ID: `{order['telegram_id']}`\n"
-                    f"• Amount: `₹{order['amount_inr']:.2f}`",
-                    parse_mode="Markdown"
+                    f"• Amount: `₹{order['amount_inr']:.2f}`"),
+                    parse_mode="HTML"
                 )
             except Exception as e:
                 logger.warning(f"Could not edit admin message: {e}")
@@ -799,11 +812,11 @@ async def cb_admin_force_approve(callback: CallbackQuery) -> None:
     if callback.message:
         try:
             await callback.message.edit_text(
-                f"✅ **Order** `{order_id}` **Force-Approved by Admin**\n"
+                legacy_to_html(f"✅ **Order** `{order_id}` **Force-Approved by Admin**\n"
                 f"• UTR: `{utr}`\n"
                 f"• User ID: `{order['telegram_id']}`\n"
-                f"• Amount: `₹{order['amount_inr']:.2f}`",
-                parse_mode="Markdown"
+                f"• Amount: `₹{order['amount_inr']:.2f}`"),
+                parse_mode="HTML"
             )
         except Exception as e:
             logger.warning(f"Could not edit admin message: {e}")
@@ -813,8 +826,8 @@ async def cb_admin_force_approve(callback: CallbackQuery) -> None:
         target_chat_id = order["telegram_id"]
         success_msg = await callback.bot.send_message(
             chat_id=target_chat_id,
-            text=f"🎉 **Payment Approved by Admin!**\nStarting your delivery now...",
-            parse_mode="Markdown"
+            text=legacy_to_html(f"🎉 **Payment Approved by Admin!**\nStarting your delivery now..."),
+            parse_mode="HTML"
         )
         await fulfill_paid_order(success_msg, order)
     except Exception as e:
@@ -846,8 +859,8 @@ async def cb_admin_reject(callback: CallbackQuery) -> None:
     if callback.message:
         try:
             await callback.message.edit_text(
-                f"❌ **Order** `{order_id}` **Rejected by Admin.**",
-                parse_mode="Markdown"
+                legacy_to_html(f"❌ **Order** `{order_id}` **Rejected by Admin.**"),
+                parse_mode="HTML"
             )
         except Exception:
             pass
@@ -858,11 +871,11 @@ async def cb_admin_reject(callback: CallbackQuery) -> None:
             await callback.bot.send_message(
                 chat_id=order["telegram_id"],
                 text=(
-                    f"❌ **Payment Not Verified**\n\n"
+                    legacy_to_html(f"❌ **Payment Not Verified**\n\n"
                     f"Your payment for order `{order_id}` could not be verified by the administrator.\n"
-                    f"If you completed the payment, please contact @coder_chandan directly with your payment receipt screenshot."
+                    f"If you completed the payment, please contact @coder_chandan directly with your payment receipt screenshot.")
                 ),
-                parse_mode="Markdown"
+                parse_mode="HTML"
             )
         except Exception as e:
             logger.warning(f"Could not notify user of order rejection: {e}")
@@ -890,7 +903,7 @@ async def notify_admin_payment_proof(bot, order: dict, utr: str, user_name: str,
     )
     for admin_id in ADMIN_IDS:
         try:
-            await bot.send_message(chat_id=admin_id, text=receipt, parse_mode="Markdown")
+            await bot.send_message(chat_id=admin_id, text=legacy_to_html(receipt), parse_mode="HTML")
         except Exception as e:
             logger.warning(f"Could not deliver payment proof to admin {admin_id}: {e}")
 
@@ -922,9 +935,9 @@ async def alert_admin_unverified_payment(bot, order: dict, utr: str, user_name: 
         try:
             await bot.send_message(
                 chat_id=admin_id,
-                text=admin_alert,
+                text=legacy_to_html(admin_alert),
                 reply_markup=get_admin_payment_alert_keyboard(order_id, utr),
-                parse_mode="Markdown"
+                parse_mode="HTML"
             )
         except Exception as e:
             logger.warning(f"Could not alert admin {admin_id}: {e}")
@@ -949,9 +962,9 @@ async def fulfill_paid_order(message: Message, order: dict) -> None:
     if order_type == "donate":
         amt = float(order.get("amount_inr") or 0)
         await message.answer(
-            f"🙏 **Thank You for Donating ₹{amt:.2f}!**\n\n"
-            f"Your INR UPI support helps keep high-speed downloads running for everyone ❤️",
-            parse_mode="Markdown"
+            legacy_to_html(f"🙏 **Thank You for Donating ₹{amt:.2f}!**\n\n"
+            f"Your INR UPI support helps keep high-speed downloads running for everyone ❤️"),
+            parse_mode="HTML"
         )
         return
 
@@ -959,12 +972,12 @@ async def fulfill_paid_order(message: Message, order: dict) -> None:
         plan_key = order_type.replace("sub_", "").lower()
         plan_info = SUBSCRIPTION_PLANS.get(plan_key, SUBSCRIPTION_PLANS["go"])
         await message.answer(
-            f"👑 **{plan_info['badge']} Activated!**\n\n"
+            legacy_to_html(f"👑 **{plan_info['badge']} Activated!**\n\n"
             f"• **Daily HD Quota:** `{plan_info['daily_limit']} Videos/day`\n"
             f"• **Duration:** `{plan_info['days']} Days`\n"
             f"• **Features:** {plan_info['description']}\n\n"
-            f"Enjoy unlimited high-speed downloads!",
-            parse_mode="Markdown"
+            f"Enjoy unlimited high-speed downloads!"),
+            parse_mode="HTML"
         )
 
     if media_id:
@@ -1019,9 +1032,9 @@ async def _send_donation_qr(target_msg: Message, user_id: int, amount: float, bo
     qr_file = BufferedInputFile(qr_bytes, filename=f"donate_{order_id}.png")
     qr_msg = await target_msg.answer_photo(
         photo=qr_file,
-        caption=caption,
+        caption=legacy_to_html(caption, limit=900),
         reply_markup=get_payment_qr_keyboard(order_id, upi_uri),
-        parse_mode="Markdown",
+        parse_mode="HTML",
     )
     _track_order_ui_message(order_id, target_msg.chat.id, qr_msg.message_id, kind="qr")
     from utils.selection_session import selection_session_manager
@@ -1081,7 +1094,7 @@ async def cb_donate_preset_amount(callback: CallbackQuery, state: FSMContext) ->
     if not can_create:
         await callback.answer("Please finish or cancel your pending order first.", show_alert=True)
         if callback.message:
-            await callback.message.answer(block_reason, parse_mode="Markdown")
+            await callback.message.answer(legacy_to_html(block_reason), parse_mode="HTML")
         return
 
     await state.clear()
@@ -1109,7 +1122,7 @@ async def cb_donate_custom(callback: CallbackQuery, state: FSMContext) -> None:
         )
 
 
-@router.message(UserStates.waiting_for_donate_amount)
+@router.message(UserStates.waiting_for_donate_amount, ~CommandStart(), ~F.text.startswith("/"))
 async def handle_custom_donate_amount(message: Message, state: FSMContext) -> None:
     """Validate custom INR donation input strictly (>= MIN_DONATE_AMOUNT) before creating QR."""
     raw = (message.text or "").strip().lstrip("₹").replace(",", "").strip()
@@ -1139,6 +1152,6 @@ async def handle_custom_donate_amount(message: Message, state: FSMContext) -> No
     user_id = message.from_user.id if message.from_user else 0
     can_create, block_reason = await _can_start_payment_order(user_id)
     if not can_create:
-        await message.answer(block_reason, parse_mode="Markdown")
+        await message.answer(legacy_to_html(block_reason), parse_mode="HTML")
         return
     await _send_donation_qr(message, user_id, amount, bot=message.bot)

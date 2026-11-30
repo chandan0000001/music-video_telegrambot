@@ -8,6 +8,7 @@ Handles:
 5. Reactive fallback: Validates message timestamps directly on callback queries even across bot restarts.
 """
 import time
+from collections import OrderedDict
 import html
 import asyncio
 import logging
@@ -31,6 +32,7 @@ class SelectionSessionManager:
         self.ttl_seconds = ttl_seconds
         # user_id -> dict with bot, message_id, chat_id, video_id, is_photo, created_at
         self._active_sessions: Dict[int, Dict[str, Any]] = {}
+        self._message_owners = OrderedDict()
 
     async def register_session(
         self,
@@ -49,8 +51,14 @@ class SelectionSessionManager:
         if not user_id or not message_id:
             return
 
+        key = (chat_id, message_id)
+        self._message_owners[key] = user_id
+        self._message_owners.move_to_end(key)
+        while len(self._message_owners) > 5000:
+            self._message_owners.popitem(last=False)
+
         old_session = self._active_sessions.get(user_id)
-        if old_session and old_session.get("message_id") != message_id:
+        if old_session and (old_session.get("chat_id"), old_session.get("message_id")) != key:
             # Payment QR codes should not be superseded by subsequent prompts
             if not old_session.get("is_payment_qr"):
                 old_mid = old_session.get("message_id")
@@ -110,22 +118,23 @@ class SelectionSessionManager:
         else:
             target_user_id = getattr(user_id, "id", 0)
 
-        # Administrators are 100% exempt from all expiration
+        if callback_msg:
+            key = (callback_msg.chat.id, callback_msg.message_id)
+            owner = self._message_owners.get(key)
+            if (owner is not None and owner != target_user_id) or (owner is None and callback_msg.chat.type != "private"):
+                return False, "This menu belongs to another user or is no longer tracked. Open /start for your own menu."
+            if callback_msg.chat.type == "private" and callback_msg.chat.id != target_user_id:
+                return False, "This menu belongs to another user."
+
         if target_user_id in ADMIN_IDS:
             return True, ""
 
-        # First, check Telegram message timestamp if available (survives restarts)
-        if callback_msg and hasattr(callback_msg, "date") and callback_msg.date:
-            try:
-                msg_age = (datetime.now(timezone.utc) - callback_msg.date).total_seconds()
-                if msg_age > self.ttl_seconds:
-                    return False, "⏰ This window has expired (10 minutes elapsed). Hit /start to begin again."
-            except Exception:
-                pass
-
         session = self._active_sessions.get(target_user_id)
         if not session:
-            # If session not tracked in memory and message age is acceptable, allow fallback
+            if callback_msg:
+                stamp = callback_msg.edit_date or callback_msg.date
+                if stamp and (datetime.now(timezone.utc) - stamp).total_seconds() > self.ttl_seconds:
+                    return False, "⏰ This window has expired. Hit /start to begin again."
             return True, ""
 
         # If user is clicking buttons for an older, replaced video
@@ -133,7 +142,7 @@ class SelectionSessionManager:
             return False, "🔄 This request was replaced by a newer link. Please hit /start to begin again."
 
         # If callback message doesn't match active registered message
-        if callback_msg and session.get("message_id") and callback_msg.message_id != session.get("message_id"):
+        if callback_msg and session.get("message_id") and (callback_msg.chat.id, callback_msg.message_id) != (session.get("chat_id"), session.get("message_id")):
             return False, "🔄 This request was superseded by a newer action. Please hit /start to begin again."
 
         age = time.time() - session.get("created_at", 0.0)
@@ -158,7 +167,7 @@ class SelectionSessionManager:
             except Exception:
                 pass
 
-            if callback.message:
+            if callback.message and "belongs to another user" not in reason:
                 try:
                     expire_text = (
                         "⏰ <b>Session Expired (10 minutes elapsed)</b>\n\n"

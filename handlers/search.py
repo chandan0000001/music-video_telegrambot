@@ -1,7 +1,9 @@
 """
 Music Search & YouTube Link Processing Handler
 """
+from utils.text_format import legacy_to_html, service_error_html
 import html
+from utils.text_format import callback_text
 import logging
 from typing import Optional
 from aiogram import Router, F
@@ -15,7 +17,7 @@ from utils.callback_data import parse_callback
 from services.music_service import music_service
 from services.media_service import media_service
 from keyboards.search_keyboard import get_search_results_keyboard, get_media_type_keyboard
-from keyboards.quality_keyboard import get_youtube_music_keyboard
+from keyboards.quality_keyboard import get_youtube_music_keyboard, get_audio_format_keyboard, get_video_quality_keyboard
 from keyboards.main_menu import get_back_to_main_keyboard
 from utils.validators import (
     is_valid_youtube_url,
@@ -47,9 +49,9 @@ async def cb_menu_search(callback: CallbackQuery, state: FSMContext) -> None:
     )
     if callback.message:
         try:
-            sent_msg = await callback.message.edit_text(text, reply_markup=get_back_to_main_keyboard(), parse_mode="Markdown")
+            sent_msg = await callback.message.edit_text(legacy_to_html(text), reply_markup=get_back_to_main_keyboard(), parse_mode="HTML")
         except Exception:
-            sent_msg = await callback.message.answer(text, reply_markup=get_back_to_main_keyboard(), parse_mode="Markdown")
+            sent_msg = await callback.message.answer(legacy_to_html(text), reply_markup=get_back_to_main_keyboard(), parse_mode="HTML")
         from utils.selection_session import selection_session_manager
         await selection_session_manager.register_session(
             bot=callback.bot,
@@ -72,9 +74,9 @@ async def cb_menu_audio(callback: CallbackQuery, state: FSMContext) -> None:
     )
     if callback.message:
         try:
-            sent_msg = await callback.message.edit_text(text, reply_markup=get_back_to_main_keyboard(), parse_mode="Markdown")
+            sent_msg = await callback.message.edit_text(legacy_to_html(text), reply_markup=get_back_to_main_keyboard(), parse_mode="HTML")
         except Exception:
-            sent_msg = await callback.message.answer(text, reply_markup=get_back_to_main_keyboard(), parse_mode="Markdown")
+            sent_msg = await callback.message.answer(legacy_to_html(text), reply_markup=get_back_to_main_keyboard(), parse_mode="HTML")
         from utils.selection_session import selection_session_manager
         await selection_session_manager.register_session(
             bot=callback.bot,
@@ -97,9 +99,9 @@ async def cb_menu_video(callback: CallbackQuery, state: FSMContext) -> None:
     )
     if callback.message:
         try:
-            sent_msg = await callback.message.edit_text(text, reply_markup=get_back_to_main_keyboard(), parse_mode="Markdown")
+            sent_msg = await callback.message.edit_text(legacy_to_html(text), reply_markup=get_back_to_main_keyboard(), parse_mode="HTML")
         except Exception:
-            sent_msg = await callback.message.answer(text, reply_markup=get_back_to_main_keyboard(), parse_mode="Markdown")
+            sent_msg = await callback.message.answer(legacy_to_html(text), reply_markup=get_back_to_main_keyboard(), parse_mode="HTML")
         from utils.selection_session import selection_session_manager
         await selection_session_manager.register_session(
             bot=callback.bot,
@@ -122,8 +124,8 @@ async def cmd_search(message: Message, state: FSMContext) -> None:
     if not command_args:
         await state.set_state(UserStates.waiting_for_search_query)
         await message.answer(
-            "🔍 *Please send the song title you wish to search for:*",
-            parse_mode="Markdown"
+            legacy_to_html("🔍 *Please send the song title you wish to search for:*"),
+            parse_mode="HTML"
         )
         return
 
@@ -350,10 +352,10 @@ async def handle_user_text(message: Message, state: FSMContext) -> None:
         cmd_name = text.split()[0]
         await send_vanishing_message(
             message,
-            f"❓ **Unknown command:** `{cmd_name}`\n\n"
-            "💡 Type `/help` to view all available commands or `/start` to open the Main Menu.",
+            legacy_to_html(f"❓ **Unknown command:** `{cmd_name}`\n\n"
+            "💡 Type `/help` to view all available commands or `/start` to open the Main Menu."),
             delay=90.0,
-            parse_mode="Markdown"
+            parse_mode="HTML"
         )
         return
 
@@ -386,7 +388,7 @@ async def handle_user_text(message: Message, state: FSMContext) -> None:
         # Anti-Spam Link Cooldown Check
         is_spam, spam_msg = await link_spam_guard.check_link_spam(user.id if user else 0)
         if is_spam:
-            await send_vanishing_message(message, spam_msg, delay=90.0, parse_mode="Markdown")
+            await send_vanishing_message(message, legacy_to_html(spam_msg), delay=90.0, parse_mode="HTML")
             return
 
         if is_valid_twitter_url(normalized_url):
@@ -417,15 +419,16 @@ async def handle_user_text(message: Message, state: FSMContext) -> None:
         if not is_valid_youtube_url(normalized_url):
             await send_vanishing_message(
                 message,
-                "Jaannii gharr akke marunga valid link bhejj 😂👊\n\n"
-                "💡 Sirf **YouTube**, **Instagram**, ya **X (Twitter)** ke links bhejo!",
+                legacy_to_html("Jaannii gharr akke marunga valid link bhejj 😂👊\n\n"
+                "💡 Sirf **YouTube**, **Instagram**, ya **X (Twitter)** ke links bhejo!"),
                 delay=90.0,
                 reply_markup=get_back_to_main_keyboard(),
-                parse_mode="Markdown"
+                parse_mode="HTML"
             )
             return
 
-        # It is a valid YouTube or YouTube Music URL
+        # Preserve the audio/video mode chosen before the user pasted a link.
+        requested_mode = await state.get_state()
         await state.clear()
         
         is_yt_music = is_youtube_music_url(normalized_url)
@@ -441,13 +444,13 @@ async def handle_user_text(message: Message, state: FSMContext) -> None:
         if not success or not info:
             if err and ("access restricted" in err.lower() or "access notice" in err.lower()):
                 await inspect_msg.edit_text(
-                    err,
+                    service_error_html(err),
                     reply_markup=get_back_to_main_keyboard(),
                     parse_mode="HTML"
                 )
             else:
                 await inspect_msg.edit_text(
-                    f"❌ <b>Error:</b> {html.escape(err or 'Could not process URL.')}\n\n"
+                    f"❌ <b>Error:</b> {service_error_html(err or 'Could not process URL.')}\n\n"
                     f"👉 Hit <b>/start</b> to begin again or send another link.",
                     reply_markup=get_back_to_main_keyboard(),
                     parse_mode="HTML"
@@ -478,6 +481,18 @@ async def handle_user_text(message: Message, state: FSMContext) -> None:
                 f"Select your desired download type below:"
             )
             keyboard = get_media_type_keyboard(video_id)
+
+        if requested_mode == UserStates.waiting_for_audio_link.state:
+            keyboard = get_audio_format_keyboard(video_id)
+            desc = f"🎵 <b>{safe_title}</b>\n\nChoose an audio format:"
+        elif requested_mode == UserStates.waiting_for_video_link.state:
+            sub = await db.get_user_subscription(user.id if user else 0)
+            keyboard = get_video_quality_keyboard(
+                video_id, info.get("available_resolutions") or ["360p", "480p", "720p", "1080p"],
+                is_admin=bool(user and user.id in ADMIN_IDS),
+                has_active_sub=bool(sub and sub.get("is_active")),
+                plan_tier=sub.get("plan_tier") if sub else None)
+            desc = f"🎬 <b>{safe_title}</b>\n\nChoose a video quality:"
 
         try:
             await inspect_msg.edit_text(
@@ -529,9 +544,9 @@ async def handle_user_text(message: Message, state: FSMContext) -> None:
         return
     elif curr_state in (UserStates.waiting_for_audio_link, UserStates.waiting_for_video_link):
         await message.answer(
-            "⚠️ Please provide a valid YouTube URL starting with `https://`.\n"
-            "Or click `/start` to return to the main menu.",
-            parse_mode="Markdown"
+            legacy_to_html("⚠️ Please provide a valid YouTube URL starting with `https://`.\n"
+            "Or click `/start` to return to the main menu."),
+            parse_mode="HTML"
         )
         return
 
@@ -544,7 +559,7 @@ async def handle_user_text(message: Message, state: FSMContext) -> None:
         "💡 <i>Tap below to search or send any YouTube, Instagram, or X link directly.</i>",
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text=f"🔍 Search \"{clean_query[:25]}\"", callback_data=f"dosearch:{clean_query[:50]}")],
+                [InlineKeyboardButton(text=f"🔍 Search \"{clean_query[:25]}\"", callback_data=callback_text("dosearch:", clean_query))],
                 [InlineKeyboardButton(text="🔙 Main Menu", callback_data="menu:main")]
             ]
         ),

@@ -2,11 +2,12 @@
 Dedicated YouTube Music Studio Downloader Router
 Provides dedicated 1-tap audio downloading for music.youtube.com and high-fidelity music search.
 """
+from utils.text_format import legacy_to_html, service_error_html
 import logging
 import html
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
-from aiogram.filters import Command
+from aiogram.filters import CommandStart, StateFilter, Command
 from aiogram.fsm.context import FSMContext
 
 from config import ADMIN_IDS
@@ -93,7 +94,7 @@ async def cmd_ytmusic(message: Message, state: FSMContext) -> None:
     await process_ytmusic_input(message, command_args, state)
 
 
-@router.message(UserStates.waiting_for_ytmusic)
+@router.message(UserStates.waiting_for_ytmusic, ~CommandStart(), ~F.text.startswith("/"))
 async def handle_ytmusic_state_input(message: Message, state: FSMContext) -> None:
     """Handle text or URL input specifically when in YouTube Music mode."""
     text = (message.text or "").strip()
@@ -125,6 +126,11 @@ async def process_ytmusic_input(message: Message, text: str, state: FSMContext) 
 
     # Case 1: Input is a URL
     if text.startswith("http://") or text.startswith("https://"):
+        from utils.rate_limiter import link_spam_guard
+        is_spam, spam_msg = await link_spam_guard.check_link_spam(user_id)
+        if is_spam:
+            await message.answer(legacy_to_html(spam_msg), parse_mode="HTML")
+            return
         if is_youtube_playlist_url(text):
             await state.clear()
             await message.answer(
@@ -138,15 +144,15 @@ async def process_ytmusic_input(message: Message, text: str, state: FSMContext) 
 
         if not is_valid_youtube_url(text):
             await message.answer(
-                "🔒 **Security Alert: Unsupported or Restricted URL!**\n\n"
+                legacy_to_html("🔒 **Security Alert: Unsupported or Restricted URL!**\n\n"
                 "This bot exclusively processes authorized **YouTube** & **YouTube Music** links.\n"
                 "All external, unknown, or untrusted websites (e.g. Spotify, Instagram, phishing links) are strictly blocked for security.\n\n"
                 "✅ **Accepted Link Formats:**\n"
                 "• `https://music.youtube.com/watch?v=VIDEO_ID` (YouTube Music)\n"
                 "• `https://www.youtube.com/watch?v=VIDEO_ID` (Standard YouTube)\n"
                 "• `https://youtu.be/VIDEO_ID` (Short links)\n"
-                "• `https://www.youtube.com/shorts/VIDEO_ID` (YouTube Shorts)",
-                parse_mode="Markdown"
+                "• `https://www.youtube.com/shorts/VIDEO_ID` (YouTube Shorts)"),
+                parse_mode="HTML"
             )
             return
 
@@ -158,7 +164,7 @@ async def process_ytmusic_input(message: Message, text: str, state: FSMContext) 
 
         success, info, err = await media_service.get_media_info(text)
         if not success or not info:
-            safe_err = html.escape(err or "Could not process YouTube Music URL.")
+            safe_err = service_error_html(err or "Could not process YouTube Music URL.")
             try:
                 await inspect_msg.edit_text(
                     f"❌ <b>Error:</b> {safe_err}",

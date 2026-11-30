@@ -69,7 +69,7 @@ async def test_global_download_slots_and_queue():
     assert qm._waiting_queue[0].user_id == 103
 
     # Release slot from job 1 -> job 3 should automatically be released and start
-    qm.release_download_slot(user_id=101)
+    await qm.release_download_slot(user_id=101)
     res3 = await asyncio.wait_for(task3, timeout=2.0)
     assert res3 is True
     assert len(qm._waiting_queue) == 0
@@ -113,7 +113,7 @@ async def test_vip_priority_queue_jump():
     assert qm._waiting_queue[1].user_id == 302
 
     # 4. Release download slot -> VIP user 303 must be served first!
-    qm.release_download_slot(user_id=301)
+    await qm.release_download_slot(user_id=301)
     res_vip = await asyncio.wait_for(task_vip, timeout=2.0)
     assert res_vip is True
 
@@ -122,7 +122,7 @@ async def test_vip_priority_queue_jump():
     assert qm._waiting_queue[0].user_id == 302
 
     # Cleanup
-    qm.release_download_slot(user_id=303)
+    await qm.release_download_slot(user_id=303)
     await asyncio.wait_for(task_free, timeout=2.0)
 
 
@@ -166,7 +166,7 @@ async def test_queue_cancellation():
     assert len(qm._waiting_queue) == 1
 
     # Cancel user 202
-    cancelled = qm.cancel_queue_item(user_id=202)
+    cancelled = await qm.cancel_queue_item(user_id=202)
     assert cancelled is True
     res2 = await asyncio.wait_for(task2, timeout=2.0)
     assert res2 is False

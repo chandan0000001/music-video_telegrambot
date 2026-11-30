@@ -2,6 +2,7 @@
 Dedicated X (Twitter) Media Downloader Handler
 Supports original high-res photos, videos, and GIFs from public X/Twitter posts.
 """
+from utils.text_format import legacy_to_html, service_error_html
 import logging
 import asyncio
 from pathlib import Path
@@ -13,7 +14,7 @@ from aiogram.types import (
     InputMediaPhoto,
     InputMediaVideo
 )
-from aiogram.filters import Command
+from aiogram.filters import CommandStart, StateFilter, Command
 from aiogram.fsm.context import FSMContext
 from aiogram.exceptions import TelegramEntityTooLarge
 
@@ -68,15 +69,15 @@ async def cb_menu_twitter(callback: CallbackQuery, state: FSMContext) -> None:
         sent_msg = None
         try:
             sent_msg = await callback.message.edit_text(
-                text=TWITTER_HUB_TEXT,
+                text=legacy_to_html(TWITTER_HUB_TEXT),
                 reply_markup=get_twitter_menu_keyboard(),
-                parse_mode="Markdown"
+                parse_mode="HTML"
             )
         except Exception:
             sent_msg = await callback.message.answer(
-                text=TWITTER_HUB_TEXT,
+                text=legacy_to_html(TWITTER_HUB_TEXT),
                 reply_markup=get_twitter_menu_keyboard(),
-                parse_mode="Markdown"
+                parse_mode="HTML"
             )
         from utils.selection_session import selection_session_manager
         await selection_session_manager.register_session(
@@ -99,9 +100,9 @@ async def cmd_twitter(message: Message, state: FSMContext) -> None:
 
     await state.set_state(UserStates.waiting_for_twitter)
     sent = await message.answer(
-        text=TWITTER_HUB_TEXT,
+        text=legacy_to_html(TWITTER_HUB_TEXT),
         reply_markup=get_twitter_menu_keyboard(),
-        parse_mode="Markdown"
+        parse_mode="HTML"
     )
     from utils.selection_session import selection_session_manager
     chat_id = getattr(getattr(message, "chat", None), "id", getattr(user, "id", 0)) if user else 0
@@ -122,33 +123,33 @@ async def _execute_twitter_download(message: Message, url: str, check_spam: bool
     if check_spam:
         is_spam, spam_msg = await link_spam_guard.check_link_spam(user_id)
         if is_spam:
-            await send_vanishing_message(message, spam_msg, delay=90.0, parse_mode="Markdown")
+            await send_vanishing_message(message, legacy_to_html(spam_msg), delay=90.0, parse_mode="HTML")
             return
 
     # 2. Per-User Concurrent Download Limit Check (Max 3)
     can_start, limit_msg = await queue_manager.can_user_start_job(user_id)
     if not can_start:
-        await send_vanishing_message(message, limit_msg, delay=90.0, parse_mode="Markdown")
+        await send_vanishing_message(message, legacy_to_html(limit_msg), delay=90.0, parse_mode="HTML")
         return
 
     # Send companion entertainment animation right away so user sees it during inspecting, downloading, and uploading
     chat_id = message.chat.id if message and message.chat else user_id
     anim_msg = asyncio.create_task(send_download_animation(message.bot, chat_id))
-    status_msg = await message.answer("🔍 *Inspecting X (Twitter) media...*", parse_mode="Markdown")
+    status_msg = await message.answer(legacy_to_html("🔍 *Inspecting X (Twitter) media...*"), parse_mode="HTML")
 
     success, media_items, err_msg = await twitter_service.get_tweet_media(url)
     if not success or not media_items:
         await vanish_download_animation(anim_msg)
         if err_msg and ("access restricted" in err_msg.lower() or "private category" in err_msg.lower() or "members-only" in err_msg.lower()):
             await status_msg.edit_text(
-                err_msg,
+                service_error_html(err_msg),
                 reply_markup=get_back_to_main_keyboard(),
                 parse_mode="HTML"
             )
             return
 
         await status_msg.edit_text(
-            f"❌ {err_msg or 'Could not retrieve media from this post.'}",
+            f"❌ {html.escape(err_msg or 'Could not retrieve media from this post.')}",
             reply_markup=get_back_to_main_keyboard(),
             parse_mode="HTML"
         )
@@ -189,11 +190,11 @@ async def _execute_twitter_download(message: Message, url: str, check_spam: bool
         downloaded = []
     finally:
         await dl_reporter.stop()
-        queue_manager.release_download_slot(user_id)
+        await queue_manager.release_download_slot(user_id)
 
     if not downloaded:
         await vanish_download_animation(anim_msg)
-        await status_msg.edit_text("❌ *Failed to download media files. Please try again.*", parse_mode="Markdown")
+        await status_msg.edit_text(legacy_to_html("❌ *Failed to download media files. Please try again.*"), parse_mode="HTML")
         await cleanup_dir_async(job_dir)
         return
 
@@ -222,14 +223,14 @@ async def _execute_twitter_download(message: Message, url: str, check_spam: bool
             if item_type == "photo":
                 await message.answer_photo(
                     photo=tracked_file,
-                    caption="📸 *X (Twitter) Photo (Original HD)*",
-                    parse_mode="Markdown"
+                    caption=legacy_to_html("📸 *X (Twitter) Photo (Original HD)*", limit=900),
+                    parse_mode="HTML"
                 )
             elif item_type == "gif" and f_path.stat().st_size <= 48 * 1024 * 1024:
                 await message.answer_animation(
                     animation=tracked_file,
-                    caption="🌀 *X (Twitter) GIF*",
-                    parse_mode="Markdown"
+                    caption=legacy_to_html("🌀 *X (Twitter) GIF*", limit=900),
+                    parse_mode="HTML"
                 )
             else:  # video or large GIF (> 48MB)
                 await up_reporter.stop(render_final=False)
@@ -275,7 +276,7 @@ async def _execute_twitter_download(message: Message, url: str, check_spam: bool
                     for it in chunk
                 )
 
-                if not has_large_video:
+                if len(chunk) > 1 and not has_large_video:
                     media_group = []
                     for idx, item in enumerate(chunk):
                         f_path = item["file_path"]
@@ -290,16 +291,16 @@ async def _execute_twitter_download(message: Message, url: str, check_spam: bool
                             media_group.append(
                                 InputMediaPhoto(
                                     media=tracked_file,
-                                    caption=caption,
-                                    parse_mode="Markdown"
+                                    caption=legacy_to_html(caption, limit=900),
+                                    parse_mode="HTML"
                                 )
                             )
                         else:  # video or gif in media group
                             media_group.append(
                                 InputMediaVideo(
                                     media=tracked_file,
-                                    caption=caption,
-                                    parse_mode="Markdown"
+                                    caption=legacy_to_html(caption, limit=900),
+                                    parse_mode="HTML"
                                 )
                             )
 
@@ -317,14 +318,14 @@ async def _execute_twitter_download(message: Message, url: str, check_spam: bool
                     if item_type == "photo":
                         await message.answer_photo(
                             photo=tracked_file,
-                            caption=f"📸 *X (Twitter) Album item {idx+1}/{len(chunk)}*",
-                            parse_mode="Markdown"
+                            caption=legacy_to_html(f"📸 *X (Twitter) Album item {idx+1}/{len(chunk)}*", limit=900),
+                            parse_mode="HTML"
                         )
                     elif item_type == "gif" and f_path.stat().st_size <= 48 * 1024 * 1024:
                         await message.answer_animation(
                             animation=tracked_file,
-                            caption=f"🌀 *X (Twitter) Album item {idx+1}/{len(chunk)}*",
-                            parse_mode="Markdown"
+                            caption=legacy_to_html(f"🌀 *X (Twitter) Album item {idx+1}/{len(chunk)}*", limit=900),
+                            parse_mode="HTML"
                         )
                     else:  # Large video/gif
                         duration = 0
@@ -380,17 +381,17 @@ async def _execute_twitter_download(message: Message, url: str, check_spam: bool
         logger.error(f"Error delivering Twitter media to user {user_id}: {e}", exc_info=True)
         await vanish_download_animation(anim_msg)
         try:
-            await status_msg.edit_text(f"❌ *Failed to deliver media:* {str(e)[:100]}", parse_mode="Markdown")
+            await status_msg.edit_text(legacy_to_html(f"❌ *Failed to deliver media:* {str(e)[:100]}"), parse_mode="HTML")
         except Exception:
             pass
     finally:
         await vanish_download_animation(anim_msg, delay=0.1)
-        await up_reporter.vanish(delay=0.1)
-        queue_manager.release_upload_slot(user_id)
+        await up_reporter.stop(render_final=False)
+        await queue_manager.release_upload_slot(user_id)
         await cleanup_dir_async(job_dir)
 
 
-@router.message(UserStates.waiting_for_twitter)
+@router.message(UserStates.waiting_for_twitter, ~CommandStart(), ~F.text.startswith("/"))
 async def handle_twitter_waiting_input(message: Message, state: FSMContext) -> None:
     """Handle text input when in waiting_for_twitter state."""
     text = (message.text or "").strip()
@@ -413,15 +414,15 @@ async def handle_twitter_waiting_input(message: Message, state: FSMContext) -> N
         await _execute_twitter_download(message, text)
     else:
         await message.answer(
-            "⚠️ *Invalid X (Twitter) URL!*\n\n"
+            legacy_to_html("⚠️ *Invalid X (Twitter) URL!*\n\n"
             "Please paste a valid link to an X/Twitter post.\n\n"
-            "💡 *Example:* `https://x.com/username/status/1234567890`",
+            "💡 *Example:* `https://x.com/username/status/1234567890`"),
             reply_markup=get_back_to_main_keyboard(),
-            parse_mode="Markdown"
+            parse_mode="HTML"
         )
 
 
-@router.message(F.text.func(lambda text: bool(text and is_valid_twitter_url(text))))
+@router.message(StateFilter(None), F.text.func(lambda text: bool(text and is_valid_twitter_url(text))))
 async def handle_direct_twitter_url(message: Message, state: FSMContext) -> None:
     """Catch any direct Twitter/X URL pasted anywhere without prior state."""
     text = (message.text or "").strip()

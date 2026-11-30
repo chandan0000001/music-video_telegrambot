@@ -91,6 +91,8 @@ async def test_enforce_session_validity_updates_message():
     cb = MagicMock(spec=CallbackQuery)
     cb.from_user = User(id=user_id, is_bot=False, first_name="Tester")
     cb_msg = MagicMock(spec=Message)
+    from aiogram.types import Chat
+    cb_msg.chat = Chat(id=123, type="group")
     cb_msg.message_id = 200
     cb_msg.photo = None
     cb_msg.edit_text = AsyncMock()

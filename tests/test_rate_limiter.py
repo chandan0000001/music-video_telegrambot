@@ -117,7 +117,7 @@ async def test_queue_manager_active_jobs_auto_release():
         assert can is True
         await qm.acquire_download_slot(user_id, "Track", msg)
         assert qm._user_active_jobs.get(user_id, 0) == 1
-        qm.release_download_slot(user_id)
+        await qm.release_download_slot(user_id)
         await asyncio.sleep(0.01)
         assert qm._user_active_jobs.get(user_id, 0) == 0
 

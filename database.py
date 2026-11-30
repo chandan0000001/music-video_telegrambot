@@ -215,6 +215,7 @@ class Database:
     async def record_search(self, telegram_id: int, search_query: str, source: str = "youtube") -> int:
         """Record a search query in history and increment statistics."""
         async with self._get_connection() as conn:
+            await conn.execute("INSERT OR IGNORE INTO users (telegram_id) VALUES (?)", (telegram_id,))
             cursor = await conn.execute(
                 """
                 INSERT INTO search_history (telegram_id, search_query, source)
@@ -244,6 +245,7 @@ class Database:
         raw_type = (media_type or "").strip().lower()
         clean_media_type = "audio" if "audio" in raw_type else "video"
         async with self._get_connection() as conn:
+            await conn.execute("INSERT OR IGNORE INTO users (telegram_id) VALUES (?)", (telegram_id,))
             cursor = await conn.execute(
                 """
                 INSERT INTO downloads (
@@ -392,7 +394,7 @@ class Database:
                 """
                 SELECT
                     COUNT(*) AS total_users,
-                    COALESCE(SUM(CASE WHEN date(joined_at) = date('now', 'localtime') THEN 1 ELSE 0 END), 0) AS new_users_today,
+                    COALESCE(SUM(CASE WHEN date(joined_at) = date('now') THEN 1 ELSE 0 END), 0) AS new_users_today,
                     (SELECT COUNT(*) FROM search_history) AS total_searches,
                     (SELECT COUNT(*) FROM downloads WHERE status = 'completed') AS successful_downloads,
                     (SELECT COUNT(*) FROM downloads WHERE status = 'failed') AS failed_downloads
@@ -495,6 +497,7 @@ class Database:
         order_id = f"ORD_{int(time.time() * 1000)}_{telegram_id}_{uuid.uuid4().hex[:6].upper()}"
 
         async with self._get_connection() as conn:
+            await conn.execute("INSERT OR IGNORE INTO users (telegram_id) VALUES (?)", (telegram_id,))
             await conn.execute(
                 """
                 INSERT INTO orders (order_id, telegram_id, order_type, amount_inr, status, media_id, media_title, quality, expires_at)
@@ -561,7 +564,7 @@ class Database:
                 """
                 SELECT * FROM orders
                 WHERE telegram_id = ? AND status = 'pending' AND expires_at > ?
-                ORDER BY created_at DESC LIMIT 1
+                ORDER BY id DESC LIMIT 1
                 """,
                 (telegram_id, now_iso),
             )
@@ -646,7 +649,7 @@ class Database:
             return row["attempt_count"] if (row and row["attempt_count"] is not None) else 1
 
     async def atomic_claim_and_mark_paid(
-        self, order_id: str, utr_number: str
+        self, order_id: str, utr_number: str, *, allow_late_pending: bool = False
     ) -> Tuple[bool, Optional[dict[str, Any]], str]:
         """
         CRIT-2: Atomically claim a UTR and mark order as paid inside an immediate exclusive transaction.
@@ -679,10 +682,14 @@ class Database:
                     await conn.commit()
                     return True, order_dict, "✅ Order has already been paid and activated."
 
-                if self.is_order_expired(order_dict):
+                if self.is_order_expired(order_dict) and not allow_late_pending:
                     await conn.execute("UPDATE orders SET status = 'expired' WHERE order_id = ?", (order_id,))
                     await conn.commit()
                     return False, None, "❌ Order Expired: The 10-minute validity period has elapsed."
+
+                if order_dict.get("status") != "pending":
+                    await conn.rollback()
+                    return False, None, "Order is no longer pending."
 
                 # 3. Atomically update status to 'paid'
                 cur = await conn.execute(
@@ -697,6 +704,8 @@ class Database:
                     await conn.rollback()
                     return False, None, "❌ Order could not be updated (order may have expired or already processed)."
 
+                if order_dict["order_type"].startswith("sub_"):
+                    await self._activate_subscription_locked(conn, order_dict["telegram_id"], order_dict["order_type"])
                 await conn.commit()
             except Exception as e:
                 try:
@@ -704,24 +713,19 @@ class Database:
                 except Exception:
                     pass
                 logger.exception(f"Error in atomic_claim_and_mark_paid for {order_id}: {e}")
-                return False, None, f"Database transaction error: {e}"
-
-        # If it's a subscription pass, activate it!
-        if order_dict["order_type"].startswith("sub_"):
-            plan = order_dict["order_type"].replace("sub_", "")
-            await self.activate_subscription(order_dict["telegram_id"], plan)
+                return False, None, "Payment could not be saved; please contact an administrator."
 
         order_dict["status"] = "paid"
         order_dict["utr_number"] = clean_utr
         return True, order_dict, "✅ Successfully verified and activated!"
 
-    async def mark_order_paid(self, order_id: str, utr_number: Optional[str] = None) -> Optional[dict[str, Any]]:
+    async def mark_order_paid(self, order_id: str, utr_number: Optional[str] = None, *, allow_late_pending: bool = False) -> Optional[dict[str, Any]]:
         """
         Mark a pending order as paid and activate subscription if applicable (strict & idempotent).
         Never resurrects expired, rejected, or cancelled orders, and never re-activates an already-paid pass.
         """
         if utr_number:
-            success, order_dict, _ = await self.atomic_claim_and_mark_paid(order_id, utr_number)
+            success, order_dict, _ = await self.atomic_claim_and_mark_paid(order_id, utr_number, allow_late_pending=allow_late_pending)
             return order_dict if success else None
 
         async with self._get_connection() as conn:
@@ -742,7 +746,7 @@ class Database:
                     await conn.rollback()
                     return None
 
-                if self.is_order_expired(order_dict):
+                if self.is_order_expired(order_dict) and not allow_late_pending:
                     await conn.execute("UPDATE orders SET status = 'expired' WHERE order_id = ?", (order_id,))
                     await conn.commit()
                     return None
@@ -754,6 +758,8 @@ class Database:
                 if cur.rowcount == 0:
                     await conn.rollback()
                     return None
+                if order_dict["order_type"].startswith("sub_"):
+                    await self._activate_subscription_locked(conn, order_dict["telegram_id"], order_dict["order_type"])
                 await conn.commit()
             except Exception as e:
                 try:
@@ -762,11 +768,6 @@ class Database:
                     pass
                 logger.exception(f"Error marking order {order_id} paid: {e}")
                 return None
-
-        # Activate subscription once on the initial pending -> paid transition
-        if order_dict["order_type"].startswith("sub_"):
-            plan = order_dict["order_type"].replace("sub_", "")
-            await self.activate_subscription(order_dict["telegram_id"], plan)
 
         order_dict["status"] = "paid"
         return order_dict
@@ -797,83 +798,61 @@ class Database:
 
     # ------------------ Subscriptions ------------------
 
-    async def activate_subscription(
-        self,
-        telegram_id: int,
-        plan_tier: str,
-        custom_days: Optional[int] = None
-    ) -> dict[str, Any]:
-        """Activate or extend user subscription (Light 1080p / go, Pro 4K / pro, MAX VIP / max)."""
+    async def activate_subscription(self, telegram_id: int, plan_tier: str,
+                                    custom_days: Optional[int] = None) -> dict[str, Any]:
+        """Extend subscriptions atomically without reducing tier or today's usage."""
+        async with self._get_connection() as conn:
+            await conn.execute("BEGIN IMMEDIATE")
+            result = await self._activate_subscription_locked(conn, telegram_id, plan_tier, custom_days)
+            await conn.commit()
+            return result
+
+    async def _activate_subscription_locked(self, conn, telegram_id, plan_tier, custom_days=None):
         from datetime import datetime, timezone, timedelta
         from config import SUBSCRIPTION_PLANS
 
+        aliases = {"light": "go", "max vip": "max"}
+        key = str(plan_tier).lower().removeprefix("sub_").strip()
+        key = aliases.get(key, key)
+        ranks = {"go": 1, "pro": 2, "max": 3}
+        if key not in ranks:
+            raise ValueError("Unknown subscription tier")
+        days = SUBSCRIPTION_PLANS[key]["days"] if custom_days is None else custom_days
+        if isinstance(days, bool) or not isinstance(days, int) or not 0 < days <= 36500:
+            raise ValueError("Subscription days must be between 1 and 36500")
         now = datetime.now(timezone.utc)
-        today_str = now.strftime("%Y-%m-%d")
-
-        # Normalize plan names ('go'/'light', 'pro', 'max'/'MAX VIP')
-        plan_raw = str(plan_tier).lower().replace("sub_", "").strip()
-        if "max" in plan_raw or "vip" in plan_raw:
-            plan_key = "max"
-            plan_info = SUBSCRIPTION_PLANS["max"]
-        elif "pro" in plan_raw:
-            plan_key = "pro"
-            plan_info = SUBSCRIPTION_PLANS["pro"]
-        elif "go" in plan_raw or "light" in plan_raw:
-            plan_key = "go"
-            plan_info = SUBSCRIPTION_PLANS["go"]
-        else:
-            plan_key = "go"
-            plan_info = SUBSCRIPTION_PLANS["go"]
-
-        days = custom_days if (custom_days and custom_days > 0) else plan_info["days"]
-        daily_limit = plan_info["daily_limit"]
-        expiry_date = now + timedelta(days=days)
-
-        # Ensure user exists in users table first to prevent FOREIGN KEY constraint error
-        await self.add_or_update_user(telegram_id, username=None, first_name=None)
-
-        async with self._get_connection() as conn:
-            # Extend existing active subscription if still valid in the future
-            cur = await conn.execute(
-                "SELECT plan_tier, expiry_date FROM user_subscriptions WHERE telegram_id = ?",
-                (telegram_id,)
-            )
-            existing_sub = await cur.fetchone()
-            if existing_sub and existing_sub["expiry_date"]:
-                try:
-                    exp_clean = str(existing_sub["expiry_date"]).replace("Z", "+00:00").replace(" ", "T")
-                    current_exp = datetime.fromisoformat(exp_clean)
-                    if current_exp.tzinfo is None:
-                        current_exp = current_exp.replace(tzinfo=timezone.utc)
-                    if current_exp > now:
-                        expiry_date = current_exp + timedelta(days=days)
-                except Exception:
-                    pass
-
-            expiry_str = expiry_date.strftime("%Y-%m-%d %H:%M:%S")
-
-            await conn.execute(
-                """
-                INSERT INTO user_subscriptions (telegram_id, plan_tier, start_date, expiry_date, daily_video_limit, today_video_used, last_reset_date)
-                VALUES (?, ?, CURRENT_TIMESTAMP, ?, ?, 0, ?)
-                ON CONFLICT(telegram_id) DO UPDATE SET
-                    plan_tier = excluded.plan_tier,
-                    expiry_date = excluded.expiry_date,
-                    daily_video_limit = excluded.daily_video_limit,
-                    today_video_used = 0,
-                    last_reset_date = excluded.last_reset_date
-                """,
-                (telegram_id, plan_key, expiry_str, daily_limit, today_str)
-            )
-            await conn.commit()
-
-        return {
-            "telegram_id": telegram_id,
-            "plan_tier": plan_key,
-            "expiry_date": expiry_str,
-            "daily_video_limit": daily_limit,
-            "days": days
-        }
+        today = now.strftime("%Y-%m-%d")
+        await conn.execute("INSERT OR IGNORE INTO users (telegram_id) VALUES (?)", (telegram_id,))
+        cur = await conn.execute("SELECT * FROM user_subscriptions WHERE telegram_id = ?", (telegram_id,))
+        existing = await cur.fetchone()
+        base = now
+        used = 0
+        if existing:
+            exp = datetime.fromisoformat(str(existing["expiry_date"]).replace("Z", "+00:00"))
+            if exp.tzinfo is None:
+                exp = exp.replace(tzinfo=timezone.utc)
+            if exp > now:
+                base = exp
+                if ranks.get(existing["plan_tier"], 0) > ranks[key]:
+                    key = existing["plan_tier"]
+            if existing["last_reset_date"] == today:
+                used = existing["today_video_used"]
+        try:
+            expiry = (base + timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+        except OverflowError as exc:
+            raise ValueError("Subscription expiry exceeds supported date range") from exc
+        limit = SUBSCRIPTION_PLANS[key]["daily_limit"]
+        await conn.execute("""
+            INSERT INTO user_subscriptions
+                (telegram_id, plan_tier, start_date, expiry_date, daily_video_limit, today_video_used, last_reset_date)
+            VALUES (?, ?, CURRENT_TIMESTAMP, ?, ?, ?, ?)
+            ON CONFLICT(telegram_id) DO UPDATE SET
+                plan_tier = excluded.plan_tier, expiry_date = excluded.expiry_date,
+                daily_video_limit = excluded.daily_video_limit,
+                today_video_used = excluded.today_video_used, last_reset_date = excluded.last_reset_date
+            """, (telegram_id, key, expiry, limit, used, today))
+        return {"telegram_id": telegram_id, "plan_tier": key, "expiry_date": expiry,
+                "daily_video_limit": limit, "days": days}
 
     async def deactivate_subscription(self, telegram_id: int) -> bool:
         """Deactivate/revoke user subscription immediately."""
@@ -1007,12 +986,14 @@ class Database:
                     pass
                 raise
 
-    async def refund_subscription_video_quota(self, telegram_id: int) -> bool:
+    async def refund_subscription_video_quota(self, telegram_id: int, *, quota_date: Optional[str] = None) -> bool:
         """Refund 1 daily video quota unit when a download fails, cancels, or cannot be delivered."""
+        from datetime import datetime, timezone
+        quota_date = quota_date or datetime.now(timezone.utc).strftime("%Y-%m-%d")
         async with self._get_connection() as conn:
             cur = await conn.execute(
-                "UPDATE user_subscriptions SET today_video_used = MAX(0, today_video_used - 1) WHERE telegram_id = ? AND today_video_used > 0",
-                (telegram_id,)
+                "UPDATE user_subscriptions SET today_video_used = MAX(0, today_video_used - 1) WHERE telegram_id = ? AND today_video_used > 0 AND last_reset_date = ?",
+                (telegram_id, quota_date)
             )
             await conn.commit()
             return cur.rowcount > 0
@@ -1087,8 +1068,8 @@ class Database:
         if not re.match(r"^[A-Z0-9_-]{3,30}$", clean_code):
             return False, "⚠️ Coupon code must be 3-30 alphanumeric characters (A-Z, 0-9, dashes, underscores)."
 
-        if days <= 0:
-            return False, "⚠️ Subscription days must be at least 1."
+        if not 1 <= days <= 36500:
+            return False, "⚠️ Subscription days must be at least 1 and at most 36500."
         if max_uses <= 0:
             return False, "⚠️ Max uses must be at least 1."
 
@@ -1099,6 +1080,8 @@ class Database:
 
         now = datetime.now(timezone.utc)
         expires_at_str = None
+        if expires_in_hours is not None and not 0 < expires_in_hours <= 876000:
+            return False, "Coupon expiry must be between 1 and 876000 hours."
         if expires_in_hours and expires_in_hours > 0:
             exp_dt = now + timedelta(hours=expires_in_hours)
             expires_at_str = exp_dt.strftime("%Y-%m-%d %H:%M:%S")
@@ -1140,10 +1123,11 @@ class Database:
         now = datetime.now(timezone.utc)
 
         async with self._get_connection() as conn:
+            await conn.execute("BEGIN IMMEDIATE")
             cur = await conn.execute("SELECT * FROM coupons WHERE code = ?", (clean_code,))
             row = await cur.fetchone()
             if not row:
-                return False, None, f"❌ Coupon code '<b>{clean_code}</b>' was not found. Please verify spelling."
+                return False, None, f"❌ Coupon code '{clean_code}' was not found. Please verify spelling."
 
             coupon = dict(row)
             coupon_id = coupon["id"]
@@ -1175,6 +1159,7 @@ class Database:
             if await cur.fetchone():
                 return False, None, "🚫 You have already redeemed this coupon code previously."
 
+            await conn.execute("INSERT OR IGNORE INTO users (telegram_id) VALUES (?)", (telegram_id,))
             # Record redemption and increment used_count atomically
             await conn.execute(
                 "INSERT INTO coupon_redemptions (coupon_id, telegram_id) VALUES (?, ?)",
@@ -1184,14 +1169,9 @@ class Database:
                 "UPDATE coupons SET used_count = used_count + 1 WHERE id = ?",
                 (coupon_id,)
             )
+            sub_result = await self._activate_subscription_locked(
+                conn, telegram_id, coupon["plan_tier"], coupon["days"])
             await conn.commit()
-
-        # Activate or extend subscription!
-        sub_result = await self.activate_subscription(
-            telegram_id=telegram_id,
-            plan_tier=coupon["plan_tier"],
-            custom_days=coupon["days"]
-        )
 
         return True, {
             "code": clean_code,
@@ -1245,6 +1225,7 @@ class Database:
             return False, 0, False
 
         async with self._get_connection() as conn:
+            await conn.execute("BEGIN IMMEDIATE")
             # Check if this user was already referred
             cur = await conn.execute("SELECT id FROM referrals WHERE referred_id = ?", (new_user_id,))
             if await cur.fetchone():
@@ -1257,12 +1238,12 @@ class Database:
             if not await cur.fetchone():
                 return False, 0, False
 
+            await conn.execute("INSERT OR IGNORE INTO users (telegram_id) VALUES (?)", (new_user_id,))
             try:
                 await conn.execute(
                     "INSERT INTO referrals (inviter_id, referred_id) VALUES (?, ?)",
                     (inviter_id, new_user_id)
                 )
-                await conn.commit()
             except Exception:
                 return False, 0, False
 
@@ -1287,16 +1268,9 @@ class Database:
                         "INSERT INTO referral_rewards (user_id, milestone_count, reward_days) VALUES (?, ?, 7)",
                         (inviter_id, milestone_target)
                     )
-                    await conn.commit()
                     milestone_unlocked = True
-
-        if milestone_unlocked:
-            # Grant 7 days of VIP to inviter!
-            await self.activate_subscription(
-                telegram_id=inviter_id,
-                plan_tier="go",
-                custom_days=7
-            )
+                    await self._activate_subscription_locked(conn, inviter_id, "go", 7)
+            await conn.commit()
 
         return True, total_refs, milestone_unlocked
 

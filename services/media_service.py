@@ -793,7 +793,7 @@ class MediaService:
         # Notify processing with FFmpeg
         if status_callback:
             try:
-                await status_callback("⚙️ *Converting audio to high-fidelity " + output_format.upper() + " with FFmpeg...*")
+                await status_callback("⚙️ <b>Converting audio to high-fidelity " + output_format.upper() + " with FFmpeg...</b>")
             except Exception:
                 pass
 

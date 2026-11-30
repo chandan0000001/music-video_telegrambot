@@ -18,7 +18,9 @@ from keyboards.main_menu import (
 )
 
 
-def test_instagram_url_validation_reels_and_posts():
+def test_instagram_url_validation_reels_and_posts(monkeypatch):
+    # URL parsing test: DNS availability is covered independently.
+    monkeypatch.setattr("utils.validators.socket.getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("8.8.8.8", 443))])
     """Verify Instagram reel, post, and tv URL recognition."""
     valid_urls = [
         "https://www.instagram.com/reel/C8xyz123/",
@@ -335,7 +337,7 @@ async def test_instagram_audio_extraction_and_download(tmp_path):
 
     # Test download_instagram_audio pipeline
     with patch.object(instagram_service, "download_file", new=AsyncMock(return_value=True)):
-        with patch("services.ffmpeg_service.ffmpeg_service.embed_audio_metadata", new=AsyncMock(return_value=True)):
+        with patch("services.ffmpeg_service.ffmpeg_service.probe_media", new=AsyncMock(return_value={"streams": [{"codec_type": "audio", "codec_name": "mp3"}]})), patch("services.ffmpeg_service.ffmpeg_service.embed_audio_metadata", new=AsyncMock(return_value=True)):
             # Create a mock raw file that would have been downloaded
             job_dir = tmp_path / "ig_audio_job"
             job_dir.mkdir(parents=True, exist_ok=True)

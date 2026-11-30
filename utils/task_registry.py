@@ -3,10 +3,20 @@ Task Registry for Active Media Downloads and Jobs
 Enables tracking and instant in-flight cancellation across concurrent downloads per user.
 """
 import asyncio
+import uuid
 import logging
 from typing import Dict, Optional, Any
 
 logger = logging.getLogger(__name__)
+
+
+def task_token(task: asyncio.Task) -> str:
+    """Stable opaque job token; old buttons cannot match a recycled object ID."""
+    token = getattr(task, "_music_job_token", None)
+    if token is None:
+        token = uuid.uuid4().hex[:16]
+        task._music_job_token = token
+    return token
 
 
 class TaskRegistry:
@@ -43,14 +53,12 @@ class TaskRegistry:
                 if len(remaining) < len(jobs):
                     jobs = remaining
                     self._active_jobs[user_id] = jobs
-                else:
-                    jobs.clear()
 
         if not jobs:
             self._active_jobs.pop(user_id, None)
         logger.debug(f"Unregistered task for user {user_id}")
 
-    def cancel(self, user_id: int) -> bool:
+    def cancel(self, user_id: int, task_id: Optional[str | int] = None) -> bool:
         """
         Instantly cancel all active in-flight downloads for a user.
         Signals trackers to raise DownloadCancelled in yt-dlp hook,
@@ -62,6 +70,10 @@ class TaskRegistry:
 
         cancelled_any = False
         for task, tracker in list(jobs.values()):
+            if task_id is not None and str(task_id) not in (str(id(task)), task_token(task)):
+                continue
+            if task.done():
+                continue
             if tracker and hasattr(tracker, "cancel"):
                 try:
                     tracker.cancel()

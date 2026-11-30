@@ -2,6 +2,8 @@
 Quality and Format Selection Keyboards
 Interactive inline buttons for choosing audio formats/bitrates and video resolutions.
 """
+import asyncio
+from utils.task_registry import task_token
 from typing import List, Dict, Optional
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
@@ -206,7 +208,7 @@ def get_utr_check_again_keyboard(order_id: str, utr: str) -> InlineKeyboardMarku
             [
                 InlineKeyboardButton(
                     text="🔄 Re-check Status",
-                    callback_data=f"recheck_utr:{order_id}:{utr}"
+                    callback_data=f"recheck_utr:{order_id}"
                 ),
                 InlineKeyboardButton(
                     text="✏️ Re-enter UTR",
@@ -227,7 +229,7 @@ def get_admin_payment_alert_keyboard(order_id: str, utr: str) -> InlineKeyboardM
             [
                 InlineKeyboardButton(
                     text="✅ Force Approve & Deliver",
-                    callback_data=f"admin_approve:{order_id}:{utr}"
+                    callback_data=f"admin_approve:{order_id}"
                 ),
                 InlineKeyboardButton(
                     text="❌ Reject",
@@ -256,9 +258,14 @@ def get_retry_keyboard(
 
 def get_cancel_download_keyboard(user_id: int) -> InlineKeyboardMarkup:
     """Generate inline cancellation button shown during active downloads."""
+    try:
+        task = asyncio.current_task()
+    except RuntimeError:
+        task = None
+    suffix = f":{task_token(task)}" if task else ""
     return InlineKeyboardMarkup(inline_keyboard=[
         [
-            InlineKeyboardButton(text="🛑 Cancel Download", callback_data=f"cancel_dl:{user_id}")
+            InlineKeyboardButton(text="🛑 Cancel Download", callback_data=f"cancel_dl:{user_id}{suffix}")
         ]
     ])
 

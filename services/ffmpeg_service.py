@@ -32,6 +32,15 @@ class FFmpegService:
         target_name = Path(cmd[-1]).name if cmd else "unknown"
         logger.debug(f"Executing FFmpeg/FFprobe: {cmd[0] if cmd else ''} [{len(cmd)-1} args] -> {target_name}")
         metrics.incr("ffmpeg_jobs")
+        # All inputs here are local downloads; forbid network protocols in media manifests.
+        hardened = []
+        for arg in cmd:
+            if arg == "-i":
+                hardened.extend(["-protocol_whitelist", "file,pipe"])
+            hardened.append(arg)
+        if cmd and cmd[0] == self.ffprobe_path and "-show_streams" in cmd:
+            hardened[1:1] = ["-protocol_whitelist", "file,pipe"]
+        cmd = hardened
         start_ts = time.perf_counter()
         proc = None
         try:

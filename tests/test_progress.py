@@ -152,7 +152,8 @@ async def test_task_registry_cancellation():
     from keyboards.quality_keyboard import get_cancel_download_keyboard
 
     kb = get_cancel_download_keyboard(user_id=12345)
-    assert kb.inline_keyboard[0][0].callback_data == "cancel_dl:12345"
+    assert kb.inline_keyboard[0][0].callback_data.startswith("cancel_dl:12345:")
+    assert len(kb.inline_keyboard[0][0].callback_data.encode()) <= 64
 
     tracker = DownloadProgressTracker("Test Media", "720p")
     cancelled_event = asyncio.Event()
