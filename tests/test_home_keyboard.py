@@ -132,6 +132,7 @@ async def test_start_shows_collapsible_quick_bar_only_and_cancel_stays_clean(tmp
     cb_main.message = MagicMock()
     cb_main.message.answer = AsyncMock()
     await cb_main_menu(cb_main, state)
+    assert cb_main.message.delete.called
     assert isinstance(cb_main.message.answer.await_args.kwargs["reply_markup"], ReplyKeyboardMarkup)
 
     await bot.session.close()

@@ -418,6 +418,13 @@ async def cb_main_menu(callback: CallbackQuery, state: FSMContext) -> None:
     selection_session_manager.clear_session(user_id)
     is_admin = user_id in ADMIN_IDS
     if callback.message:
+        try:
+            await callback.message.delete()
+        except Exception:
+            try:
+                await callback.message.edit_reply_markup(reply_markup=None)
+            except Exception:
+                pass
         await callback.message.answer(
             MAIN_MENU_TEXT, reply_markup=get_home_reply_keyboard(is_admin), parse_mode="HTML"
         )
