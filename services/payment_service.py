@@ -11,8 +11,6 @@ from PIL import Image
 from config import (
     PAYMENT_UPI_ID,
     PAYMENT_MERCHANT_NAME,
-    PRICE_SINGLE_720P,
-    PRICE_SINGLE_1080P,
     SUBSCRIPTION_PLANS,
 )
 from database import db
@@ -36,10 +34,8 @@ class PaymentService:
             return 0.0
 
         plan_key = order_type.replace("sub_", "").lower()
-        if plan_key in ("weekly", "light"):
+        if plan_key == "light":
             plan_key = "go"
-        elif plan_key == "monthly":
-            plan_key = "pro"
 
         if plan_key in SUBSCRIPTION_PLANS:
             return float(SUBSCRIPTION_PLANS[plan_key]["price"])

@@ -70,7 +70,7 @@ CREATE TABLE IF NOT EXISTS orders (
 -- 6. User Subscriptions Table (Tracks active passes & daily quotas)
 CREATE TABLE IF NOT EXISTS user_subscriptions (
     telegram_id INTEGER PRIMARY KEY,
-    plan_tier TEXT NOT NULL CHECK (plan_tier IN ('normal', 'go', 'pro', 'ultra', 'max', 'weekly', 'monthly')),
+    plan_tier TEXT NOT NULL CHECK (plan_tier IN ('normal', 'go', 'pro', 'max')),
     start_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     expiry_date TIMESTAMP NOT NULL,
     daily_video_limit INTEGER NOT NULL CHECK (daily_video_limit >= 0),

@@ -708,19 +708,20 @@ async def cmd_or_cb_plan_subscribers(event: Message | CallbackQuery) -> None:
             ORDER BY 
                 CASE s.plan_tier
                     WHEN 'max' THEN 1
-                    WHEN 'ultra' THEN 2
-                    WHEN 'pro' THEN 3
-                    WHEN 'go' THEN 4
-                    WHEN 'weekly' THEN 4
-                    ELSE 5
+                    WHEN 'pro' THEN 2
+                    WHEN 'go' THEN 3
+                    ELSE 4
                 END,
                 s.expiry_date DESC
-            LIMIT 30
+            LIMIT 12
             """
         )
         subscribers = [dict(r) for r in await cur.fetchall()]
 
-        # Count active users per plan
+        # Count total subscription rows and active users per plan
+        cur = await conn.execute("SELECT COUNT(*) FROM user_subscriptions")
+        total_sub_rows = int((await cur.fetchone())[0])
+
         cur = await conn.execute(
             """
             SELECT plan_tier, COUNT(*) as count 
@@ -731,32 +732,25 @@ async def cmd_or_cb_plan_subscribers(event: Message | CallbackQuery) -> None:
         )
         counts = {row["plan_tier"]: row["count"] for row in await cur.fetchall()}
 
-    tier_badges = {
-        "max": "👑 MAX VIP",
-        "ultra": "⚡ ULTRA PASS",
-        "pro": "🚀 PRO PASS",
-        "go": "⚡ GO PASS",
-        "weekly": "⚡ GO PASS",
-        "normal": "🟢 NORMAL (Free)"
-    }
+    from config import SUBSCRIPTION_PLANS
+    go_p = SUBSCRIPTION_PLANS["go"]["price"]
+    pro_p = SUBSCRIPTION_PLANS["pro"]["price"]
+    max_p = SUBSCRIPTION_PLANS["max"]["price"]
 
     lines = [
         "💎 <b>Plan Subscribers Directory &amp; Breakdown</b>\n",
         "📊 <b>Active Subscribers per Plan:</b>",
-        f"• 👑 Max VIP: <b>{counts.get('max', 0)}</b> user(s)",
-        f"• ⚡ Ultra Pass: <b>{counts.get('ultra', 0)}</b> user(s)",
-        f"• 🚀 Pro Pass: <b>{counts.get('pro', 0)}</b> user(s)",
-        f"• ⚡ Go Pass: <b>{counts.get('go', 0) + counts.get('weekly', 0)}</b> user(s)\n",
+        f"• 👑 MAX VIP (₹{max_p}/yr): <b>{counts.get('max', 0)}</b> user(s)",
+        f"• 🚀 Pro 4K Pass (₹{pro_p}/mo): <b>{counts.get('pro', 0)}</b> user(s)",
+        f"• ⚡ Light 1080p (₹{go_p}/mo): <b>{counts.get('go', 0)}</b> user(s)\n",
         "👥 <b>Subscribers List (Username &amp; User ID):</b>"
     ]
 
-    displayed_subs = subscribers[:12]
-    if displayed_subs:
-        for idx, sub in enumerate(displayed_subs, start=1):
+    if subscribers:
+        for idx, sub in enumerate(subscribers, start=1):
             uname = f"@{html.escape(sub['username'])}" if sub.get("username") else "<i>No username</i>"
             name = html.escape(sub.get("first_name") or "User")
-            plan_raw = (sub.get("plan_tier") or "normal").lower()
-            plan_name = tier_badges.get(plan_raw, plan_raw.upper())
+            plan_name = get_tier_badge(sub.get("plan_tier") or "normal")
             status = "🟢 <b>ACTIVE</b>" if sub.get("is_active") else "🔴 <b>EXPIRED</b>"
             raw_exp = sub.get("expiry_date") or ""
             exp = format_ist(raw_exp) if raw_exp else "Never"
@@ -768,8 +762,8 @@ async def cmd_or_cb_plan_subscribers(event: Message | CallbackQuery) -> None:
                 f"   ├ ⏰ <b>Expires:</b> <code>{exp}</code>\n"
                 f"   └ 📊 <b>Status:</b> {status}\n"
             )
-        if len(subscribers) > 12:
-            lines.append(f"<i>...and {len(subscribers) - 12} more. Click CSV Subscriptions for full data.</i>\n")
+        if total_sub_rows > len(subscribers):
+            lines.append(f"<i>...and {total_sub_rows - len(subscribers)} more. Click CSV Subscriptions for full data.</i>\n")
     else:
         lines.append("<i>No active or recorded subscriptions found.</i>\n")
 
@@ -864,8 +858,10 @@ async def cmd_or_cb_payment_orders(event: Message | CallbackQuery) -> None:
             
             # Format order type description
             otype = o.get("order_type", "")
-            if otype.startswith("sub_"):
-                plan_str = f"Pass: {otype.replace('sub_', '').upper()}"
+            if otype == "donate":
+                plan_str = "❤️ Support Donation"
+            elif otype.startswith("sub_"):
+                plan_str = get_tier_badge(otype.replace("sub_", ""))
             elif o.get("quality"):
                 plan_str = f"Single {o['quality']} HD"
             else:
@@ -914,17 +910,14 @@ async def cmd_or_cb_payment_orders(event: Message | CallbackQuery) -> None:
 
 
 def get_tier_badge(plan_tier: str) -> str:
-    """Format official plan badges matching dashboard style."""
+    """Format official plan badges matching config.SUBSCRIPTION_PLANS."""
+    from config import SUBSCRIPTION_PLANS
     key = (plan_tier or "").lower().strip()
-    badges = {
-        "max": "👑 MAX VIP",
-        "ultra": "⚡ ULTRA PASS",
-        "pro": "🚀 PRO PASS",
-        "go": "⚡ GO PASS",
-        "weekly": "⚡ GO PASS",
-        "normal": "🟢 NORMAL (Free)"
-    }
-    return badges.get(key, f"💎 {key.upper()} PASS")
+    if key == "light":
+        key = "go"
+    if key in SUBSCRIPTION_PLANS:
+        return SUBSCRIPTION_PLANS[key]["badge"]
+    return f"💎 {key.upper()} PASS"
 
 
 @router.message(Command("sub_activate", "sub_active"))
@@ -939,8 +932,9 @@ async def cmd_admin_activate_sub(message: Message) -> None:
     if len(raw_args) < 2:
         await message.answer(
             "📖 <b>Usage:</b> <code>/sub_activate &lt;user_id&gt; &lt;plan&gt; [days]</code>\n\n"
-            "• <b>Plans:</b> <code>go</code>, <code>pro</code>, <code>ultra</code>, <code>max</code> (or <code>MAX VIP</code>)\n"
+            "• <b>Plans:</b> <code>light</code> (or <code>go</code>), <code>pro</code>, <code>max</code> (or <code>MAX VIP</code>)\n"
             "• <i>Examples:</i>\n"
+            "  <code>/sub_activate 123456789 light</code>\n"
             "  <code>/sub_activate 123456789 pro</code>\n"
             "  <code>/sub_activate 123456789 MAX VIP</code>\n"
             "  <code>/sub_activate 123456789 max 365</code>",
@@ -964,13 +958,11 @@ async def cmd_admin_activate_sub(message: Message) -> None:
             custom_days = int(tok)
             break
 
-    if "max" in rem_text:
+    if "max" in rem_text or "vip" in rem_text:
         plan_key = "max"
-    elif "ultra" in rem_text:
-        plan_key = "ultra"
     elif "pro" in rem_text:
         plan_key = "pro"
-    elif "go" in rem_text or "weekly" in rem_text:
+    elif "light" in rem_text or "go" in rem_text:
         plan_key = "go"
     else:
         plan_key = rem_tokens[0].lower()

@@ -351,9 +351,9 @@ async def cb_admin_coupon_create_prompt(callback: CallbackQuery, state: FSMConte
         "Send coupon parameters in this format:\n"
         "<code>&lt;CODE&gt; &lt;DAYS&gt; &lt;MAX_USES&gt; [EXPIRES_HOURS] [PLAN]</code>\n\n"
         "<b>Examples:</b>\n"
-        "• <code>VIPWEEK 7 100</code> (7 Days VIP Go, 100 uses, no expiry)\n"
-        "• <code>PROMO30 30 50 48 pro</code> (30 Days Pro, 50 uses, expires in 48 hours)\n"
-        "• <code>SPECIAL 14 1 0 ultra</code> (14 Days Ultra, 1 user, no expiry)\n\n"
+        "• <code>LIGHT30 30 100</code> (30 Days Light 1080p, 100 uses, no expiry)\n"
+        "• <code>PROMO30 30 50 48 pro</code> (30 Days Pro 4K, 50 uses, expires in 48 hours)\n"
+        "• <code>VIPMAX 365 1 0 max</code> (1 Year MAX VIP, 1 user, no expiry)\n\n"
         "👉 <i>Send your coupon details below:</i>"
     )
 

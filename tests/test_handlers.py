@@ -243,15 +243,15 @@ async def test_database_orders_and_subscriptions():
     # Test Subscription activation & quota
     sub_order_id = await db.create_order(
         telegram_id=test_user,
-        order_type="sub_weekly",
-        amount_inr=35.0
+        order_type="sub_go",
+        amount_inr=9.0
     )
     sub_utr = f"88{uuid.uuid4().int % 10000000000:010d}"
     await db.mark_order_paid(sub_order_id, sub_utr)
 
     sub = await db.get_user_subscription(test_user)
     assert sub["is_active"] is True
-    assert sub["plan_tier"] == "weekly"
+    assert sub["plan_tier"] == "go"
     assert sub["today_remaining"] == 30
 
     # Use 1 quota
@@ -760,6 +760,43 @@ async def test_admin_broadcast_media_exceeds_30mb_rejected():
         mock_msg.answer.assert_awaited_once()
         assert "Too Large" in mock_msg.answer.call_args[0][0]
         assert "30 MB" in mock_msg.answer.call_args[0][0]
+
+
+@pytest.mark.asyncio
+async def test_admin_plan_subscribers_directory_uses_new_plans():
+    """Verify admin plan subscribers view displays MAX VIP, Pro 4K Pass, and Light 1080p with no legacy labels."""
+    from database import db
+    from handlers.admin import cmd_or_cb_plan_subscribers, get_tier_badge
+
+    await db.init_db()
+    await db.deactivate_all_subscriptions()
+    for i in range(15):
+        uid = 910000 + i
+        await db.add_or_update_user(uid, f"user_{i}", f"User {i}")
+        await db.activate_subscription(uid, "max")
+
+    assert "MAX VIP" in get_tier_badge("max")
+    assert "Pro 4K" in get_tier_badge("pro")
+    assert "Light 1080p" in get_tier_badge("go")
+    assert "Light 1080p" in get_tier_badge("light")
+
+    mock_msg = MagicMock(spec=Message)
+    mock_msg.from_user = User(id=123456, is_bot=False, first_name="Admin")
+    mock_msg.answer = AsyncMock()
+
+    with patch("handlers.admin.is_admin", return_value=True):
+        await cmd_or_cb_plan_subscribers(mock_msg)
+
+    mock_msg.answer.assert_awaited_once()
+    rendered = mock_msg.answer.call_args.kwargs.get("text") or mock_msg.answer.call_args.args[0]
+    assert "MAX VIP" in rendered
+    assert "Pro 4K Pass" in rendered
+    assert "Light 1080p" in rendered
+    assert "<b>15</b> user(s)" in rendered
+    assert "...and 3 more." in rendered
+    for legacy in ("Ultra Pass", "Go Pass", "Pro Pass"):
+        assert legacy not in rendered
+
 
 
 

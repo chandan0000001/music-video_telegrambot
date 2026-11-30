@@ -1,7 +1,7 @@
 """
 VIP & Paid Subscriber Priority Manager
 Provides priority classification, queue bypass, elevated concurrent limits,
-and anti-spam immunity for Admins and Paid Plan Subscribers (Go, Pro, Ultra, Max).
+and anti-spam immunity for Admins and Paid Plan Subscribers (Light 1080p, Pro 4K, MAX VIP).
 Kept cleanly separated, modular, and performant.
 """
 import logging
@@ -30,7 +30,7 @@ class VIPManager:
         """
         Determine user's priority tier:
         - PRIORITY_ADMIN (2): Admin (Highest priority, absolute queue bypass)
-        - PRIORITY_PAID (1): Paid Subscriber (Go, Pro, Ultra, Max, etc. - VIP Priority)
+        - PRIORITY_PAID (1): Paid Subscriber (Light 1080p / go, Pro 4K / pro, MAX VIP / max)
         - PRIORITY_FREE (0): Free User (Standard queue)
         """
         if user_id in ADMIN_IDS:
@@ -40,7 +40,7 @@ class VIPManager:
             sub = await db.get_user_subscription(user_id)
             if sub and sub.get("is_active"):
                 tier = (sub.get("plan_tier") or "").lower()
-                if tier in ("go", "pro", "ultra", "max", "weekly", "monthly"):
+                if tier in ("go", "pro", "max"):
                     return PRIORITY_PAID
         except Exception as e:
             logger.debug(f"Error checking user priority for {user_id}: {e}")

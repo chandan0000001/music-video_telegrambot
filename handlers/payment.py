@@ -51,10 +51,8 @@ def format_plan_name(order_type: str, quality: str = "720p") -> str:
         return "❤️ Bot Support Donation (INR)"
     if order_type.startswith("sub_"):
         key = order_type.replace("sub_", "").lower()
-        if key in ("light", "weekly"):
+        if key == "light":
             key = "go"
-        elif key == "monthly":
-            key = "pro"
         if key in SUBSCRIPTION_PLANS:
             return SUBSCRIPTION_PLANS[key]["badge"]
         return f"{key.capitalize()} Pass"
@@ -113,9 +111,9 @@ async def cb_select_payment_plan(callback: CallbackQuery) -> None:
     await callback.answer("Generating UPI QR code...")
 
     # Map plan cleanly to Light 1080p (go ₹9), Pro 4K (pro ₹19), or Max Annual (max ₹149)
-    if plan_type in ("go", "light", "weekly"):
+    if plan_type in ("go", "light"):
         plan_key = "pro" if clean_quality in ("1440p", "2160p") else "go"
-    elif plan_type in ("pro", "ultra", "monthly"):
+    elif plan_type == "pro":
         plan_key = "pro"
     elif plan_type == "max":
         plan_key = "max"

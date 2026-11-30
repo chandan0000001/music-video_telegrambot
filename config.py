@@ -291,12 +291,8 @@ PAYMENT_EMAIL_SENDERS: tuple[str, ...] = tuple(
 MIN_DONATE_AMOUNT: int = max(1, _safe_int(os.getenv("MIN_DONATE_AMOUNT"), 4))
 MAX_ACTIVE_PENDING_ORDERS: int = max(1, _safe_int(os.getenv("MAX_ACTIVE_PENDING_ORDERS"), 3))
 
-# Legacy env compatibility (single-video paywall replaced by light monthly/annual passes)
-PRICE_SINGLE_720P: int = _safe_int(os.getenv("PRICE_SINGLE_720P"), 9)
-PRICE_SINGLE_1080P: int = _safe_int(os.getenv("PRICE_SINGLE_1080P"), 9)
-
 # Subscription Plans (Normal Free, Light 1080p, Pro 4K, MAX VIP Annual)
-# Internal keys ('go', 'pro', 'max') preserve existing SQLite CHECK constraints safely.
+# Internal keys ('go', 'pro', 'max') match SQLite user_subscriptions CHECK constraints.
 SUBSCRIPTION_PLANS = {
     "normal": {
         "name": "Normal",
@@ -322,14 +318,6 @@ SUBSCRIPTION_PLANS = {
         "daily_limit": _safe_int(os.getenv("LIMIT_TIER_PRO_DAILY"), 60),
         "description": os.getenv("DESC_TIER_PRO", "60 Videos/day (2K & 4K UHD) + VIP Queue • 30 Days")
     },
-    "ultra": {
-        "name": "Ultra",
-        "badge": "🚀 Pro 4K Pass",
-        "price": _safe_int(os.getenv("PRICE_TIER_ULTRA"), 19),
-        "days": _safe_int(os.getenv("DAYS_TIER_ULTRA"), 30),
-        "daily_limit": _safe_int(os.getenv("LIMIT_TIER_ULTRA_DAILY"), 60),
-        "description": os.getenv("DESC_TIER_ULTRA", "60 Videos/day (2K & 4K UHD) • 30 Days")
-    },
     "max": {
         "name": "MAX VIP",
         "badge": "👑 MAX VIP (1 Year)",
@@ -340,7 +328,7 @@ SUBSCRIPTION_PLANS = {
     }
 }
 
-FOURK_CAPABLE_PLANS = frozenset({"pro", "ultra", "max", "monthly"})
+FOURK_CAPABLE_PLANS = frozenset({"pro", "max"})
 
 
 def is_4k_capable_plan(plan_tier: Optional[str]) -> bool:

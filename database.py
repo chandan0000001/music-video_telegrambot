@@ -803,36 +803,27 @@ class Database:
         plan_tier: str,
         custom_days: Optional[int] = None
     ) -> dict[str, Any]:
-        """Activate or extend user subscription (Go, Pro, Ultra, Max)."""
+        """Activate or extend user subscription (Light 1080p / go, Pro 4K / pro, MAX VIP / max)."""
         from datetime import datetime, timezone, timedelta
         from config import SUBSCRIPTION_PLANS
 
         now = datetime.now(timezone.utc)
         today_str = now.strftime("%Y-%m-%d")
 
-        # Flexible normalization supporting 'max', 'MAX VIP', 'sub_max', 'vip', 'weekly', etc.
+        # Normalize plan names ('go'/'light', 'pro', 'max'/'MAX VIP')
         plan_raw = str(plan_tier).lower().replace("sub_", "").strip()
         if "max" in plan_raw or "vip" in plan_raw:
             plan_key = "max"
             plan_info = SUBSCRIPTION_PLANS["max"]
-        elif "ultra" in plan_raw:
-            plan_key = "ultra"
-            plan_info = SUBSCRIPTION_PLANS["ultra"]
         elif "pro" in plan_raw:
             plan_key = "pro"
-            plan_info = SUBSCRIPTION_PLANS["pro"]
-        elif "weekly" in plan_raw:
-            plan_key = "weekly"
-            plan_info = SUBSCRIPTION_PLANS["go"]
-        elif "monthly" in plan_raw:
-            plan_key = "monthly"
             plan_info = SUBSCRIPTION_PLANS["pro"]
         elif "go" in plan_raw or "light" in plan_raw:
             plan_key = "go"
             plan_info = SUBSCRIPTION_PLANS["go"]
         else:
-            plan_key = plan_raw
-            plan_info = SUBSCRIPTION_PLANS.get(plan_key, SUBSCRIPTION_PLANS["go"])
+            plan_key = "go"
+            plan_info = SUBSCRIPTION_PLANS["go"]
 
         days = custom_days if (custom_days and custom_days > 0) else plan_info["days"]
         daily_limit = plan_info["daily_limit"]
