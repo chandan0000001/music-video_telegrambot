@@ -3,7 +3,7 @@
 > **Bot Name:** Music & Video Downloader ([@songsuperzxbot](https://t.me/songsuperzxbot))
 > **Developer:** Chandan ([@coder_chandan](https://t.me/coder_chandan))
 > **Repository:** [chandan0000001/music-video_telegrambot](https://github.com/chandan0000001/music-video_telegrambot)
-> **HD Demo Video:** [Watch Demo Video (1080p 60fps MP4)](https://github.com/chandan0000001/music-video_telegrambot/raw/main/assets/demo.mp4)
+> **HD Demo Video:** [Watch Demo Video (1080p 60fps MP4)](https://github.com/chandan0000001/music-video_telegrambot/raw/main/assets/demo.mp4) · [English 9:16 Demo](https://github.com/chandan0000001/music-video_telegrambot/raw/main/video/music-video-bot-9x16-english.mp4) · [Hindi 9:16 Demo](https://github.com/chandan0000001/music-video_telegrambot/raw/main/video/music-video-bot-9x16-hindi.mp4)
 
 An asynchronous Telegram bot built with **Python 3.11+**, **aiogram 3**, **SQLite (WAL + persistent FSM storage)**, and **FFmpeg**. Searches music, extracts high-fidelity audio (`MP3`, `M4A`, `WAV` up to `320k`), downloads YouTube (`144p`–`2160p`/`4K` MP4), and fetches **original uploaded quality** from **Instagram** and **𝕏 (Twitter)** — with native MTProto uploads up to **2000 MB (2 GB)**.
 
@@ -18,6 +18,14 @@ An asynchronous Telegram bot built with **Python 3.11+**, **aiogram 3**, **SQLit
   <br><br>
   <a href="https://github.com/chandan0000001/music-video_telegrambot/raw/main/assets/demo.mp4">
     <img src="https://img.shields.io/badge/GitHub-Watch_Crystal_Clear_1080p_Demo-181717?style=for-the-badge&logo=github&logoColor=white" alt="Watch 1080p Demo Video" />
+  </a>
+  <br><br>
+  <a href="https://github.com/chandan0000001/music-video_telegrambot/raw/main/video/music-video-bot-9x16-english.mp4">
+    <img src="https://img.shields.io/badge/Demo_9%3A16-English_Reel_(MP4)-2563EB?style=for-the-badge&logo=youtube&logoColor=white" alt="Watch English 9:16 Demo Video" />
+  </a>
+  &nbsp;
+  <a href="https://github.com/chandan0000001/music-video_telegrambot/raw/main/video/music-video-bot-9x16-hindi.mp4">
+    <img src="https://img.shields.io/badge/Demo_9%3A16-Hindi_Reel_(MP4)-EA580C?style=for-the-badge&logo=youtube&logoColor=white" alt="Watch Hindi 9:16 Demo Video" />
   </a>
 </div>
 
