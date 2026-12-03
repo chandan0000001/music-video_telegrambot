@@ -13,7 +13,6 @@ Integrated with:
 from utils.text_format import legacy_to_html, service_error_html
 import html
 from typing import Optional
-import asyncio
 import logging
 from pathlib import Path
 from aiogram import Router, F
@@ -29,6 +28,8 @@ from aiogram.fsm.context import FSMContext
 from aiogram.exceptions import TelegramEntityTooLarge
 
 from database import db
+from utils.callback_data import get_retry_source_message
+from keyboards.quality_keyboard import get_link_retry_keyboard
 from services.instagram_service import instagram_service
 from services.telegram_service import telegram_service
 from services.ffmpeg_service import ffmpeg_service
@@ -51,7 +52,6 @@ from utils.progress import (
     send_vanishing_message,
     vanish_status_message
 )
-from utils.animation_helper import send_download_animation, vanish_download_animation
 from handlers.states import UserStates
 
 logger = logging.getLogger(__name__)
@@ -238,16 +238,14 @@ async def _execute_instagram_audio(
     status_msg: Message,
     url: str,
     user_id: int,
-    anim_msg: Optional[Message] = None
 ) -> None:
     """Download and deliver Instagram audio track with tags and cover artwork."""
     await status_msg.edit_text("🔍 <i>Fetching Instagram audio stream...</i>", parse_mode="HTML")
     success, audio_info, err_msg = await instagram_service.get_instagram_audio(identifier)
     if not success or not audio_info:
-        await vanish_download_animation(anim_msg)
         await status_msg.edit_text(
             f"❌ {html.escape(err_msg or 'Could not retrieve audio from this link.')}",
-            reply_markup=get_back_to_main_keyboard(),
+            reply_markup=get_link_retry_keyboard("instagram"),
             parse_mode="HTML"
         )
         return
@@ -262,7 +260,6 @@ async def _execute_instagram_audio(
         status_msg=status_msg
     )
     if not acquired:
-        await vanish_download_animation(anim_msg)
         return
 
     job_dir = None
@@ -270,8 +267,6 @@ async def _execute_instagram_audio(
     upload_acquired = False
     try:
         job_dir = instagram_service._get_job_dir()
-        if not anim_msg:
-            anim_msg = asyncio.create_task(send_download_animation(message.bot, message.chat.id))
         tracker = DownloadProgressTracker(media_title=track_title, quality_label="Audio MP3", media_type="audio")
         dl_reporter = AsyncProgressReporter(message=status_msg, tracker=tracker)
         dl_reporter.start()
@@ -282,7 +277,7 @@ async def _execute_instagram_audio(
         acquired = False
         if not ok or not file_path or not file_path.exists():
             await status_msg.edit_text(legacy_to_html(f"❌ Failed to download audio: {dl_err or 'Please retry.'}"),
-                                       reply_markup=get_back_to_main_keyboard(), parse_mode="HTML")
+                                       reply_markup=get_link_retry_keyboard("instagram"), parse_mode="HTML")
             return
         await queue_manager.acquire_upload_slot(user_id)
         upload_acquired = True
@@ -296,10 +291,15 @@ async def _execute_instagram_audio(
             status="completed" if sent else "failed")
         if sent:
             await vanish_status_message(status_msg, delay=0.2)
+        else:
+            await status_msg.edit_text(
+                "❌ <b>Delivery failed</b>\nPlease try again.",
+                reply_markup=get_link_retry_keyboard("instagram"), parse_mode="HTML",
+            )
     except Exception:
         logger.exception("Instagram audio delivery failed")
         await status_msg.edit_text("❌ Could not deliver this audio. Please try again.",
-                                   reply_markup=get_back_to_main_keyboard())
+                                   reply_markup=get_link_retry_keyboard("instagram"))
     finally:
         if acquired:
             await queue_manager.release_download_slot(user_id)
@@ -307,12 +307,13 @@ async def _execute_instagram_audio(
             await queue_manager.release_upload_slot(user_id)
         if dl_reporter:
             await dl_reporter.stop(render_final=False)
-        await vanish_download_animation(anim_msg)
         if job_dir:
             await cleanup_dir_async(job_dir)
 
 
-async def _execute_instagram_download(message: Message, url: str, check_spam: bool = True) -> None:
+async def _execute_instagram_download(
+    message: Message, url: str, check_spam: bool = True, *, status_msg: Message | None = None,
+) -> None:
     """Core download and dispatch pipeline for Instagram media with queue and live meters."""
     user = message.from_user
     user_id = user.id if user else 0
@@ -331,15 +332,17 @@ async def _execute_instagram_download(message: Message, url: str, check_spam: bo
         return
 
     chat_id = message.chat.id if message and message.chat else user_id
-    anim_msg = asyncio.create_task(send_download_animation(message.bot, chat_id))
-    status_msg = await message.answer(legacy_to_html("🔍 *Inspecting Instagram link...*"), parse_mode="HTML")
+    checking_text = "🔍 <b>Checking Instagram link…</b>"
+    if status_msg is None:
+        status_msg = await message.reply(checking_text, parse_mode="HTML")
+    else:
+        await status_msg.edit_text(checking_text, parse_mode="HTML", reply_markup=None)
 
     info_tuple = extract_instagram_info(url)
     cat = info_tuple[0] if info_tuple else "post"
     identifier = info_tuple[1] if info_tuple else ""
 
     if cat == "live":
-        await vanish_download_animation(anim_msg)
         await status_msg.edit_text(
             "🔴 <b>Access Restricted: Active Live Broadcast</b>\n\n"
             "⚠️ This is an active <b>Instagram Live</b> broadcast and cannot be downloaded while in progress.\n\n"
@@ -350,12 +353,11 @@ async def _execute_instagram_download(message: Message, url: str, check_spam: bo
         return
 
     if cat == "audio":
-        await _execute_instagram_audio(message, identifier, status_msg, url, user_id, anim_msg=anim_msg)
+        await _execute_instagram_audio(message, identifier, status_msg, url, user_id)
         return
 
     success, media_items, err_msg = await instagram_service.get_instagram_media(url)
     if not success or not media_items:
-        await vanish_download_animation(anim_msg)
         if err_msg and ("access restricted" in err_msg.lower() or "private category" in err_msg.lower() or "members-only" in err_msg.lower()):
             await status_msg.edit_text(
                 service_error_html(err_msg),
@@ -366,7 +368,7 @@ async def _execute_instagram_download(message: Message, url: str, check_spam: bo
 
         await status_msg.edit_text(
             f"❌ {html.escape(err_msg or 'Could not retrieve media from this link.')}",
-            reply_markup=get_back_to_main_keyboard(),
+            reply_markup=get_link_retry_keyboard("instagram"),
             parse_mode="HTML"
         )
         return
@@ -390,12 +392,8 @@ async def _execute_instagram_download(message: Message, url: str, check_spam: bo
         status_msg=status_msg
     )
     if not acquired:
-        await vanish_download_animation(anim_msg)
         return
 
-    # Ensure animation message exists
-    if not anim_msg:
-        anim_msg = await send_download_animation(message.bot, chat_id)
 
     job_dir = instagram_service._get_job_dir()
 
@@ -418,10 +416,9 @@ async def _execute_instagram_download(message: Message, url: str, check_spam: bo
         await queue_manager.release_download_slot(user_id)
 
     if not downloaded:
-        await vanish_download_animation(anim_msg)
         await status_msg.edit_text(
-            legacy_to_html("❌ *Failed to download media files. Please try again.*"),
-            reply_markup=get_back_to_main_keyboard(),
+            "❌ <b>Download failed</b>\nPlease try again.",
+            reply_markup=get_link_retry_keyboard("instagram"),
             parse_mode="HTML"
         )
         await cleanup_dir_async(job_dir)
@@ -564,7 +561,8 @@ async def _execute_instagram_download(message: Message, url: str, check_spam: bo
                         if not thumb_path.exists():
                             await ffmpeg_service.extract_thumbnail(f_path, thumb_path)
 
-                        await telegram_service.send_video_file(
+                        await up_reporter.stop(render_final=False)
+                        sent = await telegram_service.send_video_file(
                             bot=message.bot,
                             chat_id=chat_id,
                             file_path=f_path,
@@ -575,6 +573,11 @@ async def _execute_instagram_download(message: Message, url: str, check_spam: bo
                             thumbnail_path=thumb_path if thumb_path.exists() else None,
                             status_message=status_msg
                         )
+                        if not sent:
+                            raise RuntimeError("Could not send album video")
+                        up_tracker.on_bytes_read(f_path.stat().st_size)
+                        up_reporter = AsyncUploadProgressReporter(status_msg, up_tracker)
+                        up_reporter.start()
 
         # Record download in database
         await db.record_download(
@@ -587,26 +590,20 @@ async def _execute_instagram_download(message: Message, url: str, check_spam: bo
             status="completed"
         )
 
-        # Vanish the progress status message and animation cleanly in parallel
-        await asyncio.gather(
-            up_reporter.vanish(delay=0.1),
-            vanish_download_animation(anim_msg, delay=0.1),
-            return_exceptions=True,
-        )
+        await up_reporter.vanish(delay=0.1)
 
     except Exception as e:
+        await up_reporter.stop(render_final=False)
         logger.error(f"Error delivering Instagram media to user {user_id}: {e}", exc_info=True)
-        await vanish_download_animation(anim_msg)
         try:
             await status_msg.edit_text(
-                legacy_to_html(f"❌ *Failed to deliver media:* {str(e)[:100]}"),
-                reply_markup=get_back_to_main_keyboard(),
+                "❌ <b>Delivery failed</b>\nPlease try again.",
+                reply_markup=get_link_retry_keyboard("instagram"),
                 parse_mode="HTML"
             )
         except Exception:
             pass
     finally:
-        await vanish_download_animation(anim_msg, delay=0.1)
         await up_reporter.stop(render_final=False)
         await queue_manager.release_upload_slot(user_id)
         await cleanup_dir_async(job_dir)
@@ -667,3 +664,20 @@ async def handle_direct_instagram_url(message: Message, state: FSMContext) -> No
         await _execute_instagram_profile(message, info[1])
     else:
         await _execute_instagram_download(message, text)
+
+
+@router.callback_query(F.data == "retry_link:instagram")
+async def cb_retry_instagram_link(callback: CallbackQuery, state: FSMContext) -> None:
+    source = get_retry_source_message(callback)
+    if source is None:
+        await callback.answer("Please send the original link again.", show_alert=True)
+        return
+    url = source.text.strip()
+    if "://" not in url:
+        url = "https://" + url
+    if not is_valid_instagram_url(url):
+        await callback.answer("Please send the original link again.", show_alert=True)
+        return
+    await callback.answer()
+    await state.clear()
+    await _execute_instagram_download(source, url, status_msg=callback.message)

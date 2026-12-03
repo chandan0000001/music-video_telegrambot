@@ -32,7 +32,7 @@ async def inline_search_handler(inline_query: InlineQuery) -> None:
             input_message_content=InputTextMessageContent(
                 message_text=(
                     "🎧 <b>Fast Music & Video Downloader</b>\n\n"
-                    "Search and download original 320kbps MP3s and 1080p videos: @songsuperzxbot"
+                    "Search music and download videos through 720p free: @songsuperzxbot"
                 ),
                 parse_mode="HTML"
             ),
@@ -74,7 +74,7 @@ async def inline_search_handler(inline_query: InlineQuery) -> None:
         share_card_text = (
             f"🎵 <b>{html.escape(title)}</b>\n"
             f"👤 <b>Artist:</b> {html.escape(artist)} | ⏱ <code>{duration}</code>\n\n"
-            f"⚡ <i>Download 320kbps MP3 Audio or 1080p Video via @songsuperzxbot</i>"
+            f"⚡ <i>Download audio or video through 720p free via @songsuperzxbot</i>"
         )
 
         dl_url = f"https://t.me/songsuperzxbot?start=dl_{vid_id}"

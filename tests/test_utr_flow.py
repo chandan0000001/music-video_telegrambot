@@ -154,7 +154,7 @@ async def test_utr_submission_deletes_qr_and_prompt_messages():
     submit_msg.bot = bot
     submit_msg.answer = AsyncMock(return_value=MagicMock(edit_text=AsyncMock()))
 
-    with patch("handlers.payment.Path.exists", return_value=False), patch(
+    with patch(
         "handlers.payment.payment_service.verify_order_utr",
         new_callable=AsyncMock,
         return_value=(True, "Verified"),
@@ -331,3 +331,33 @@ async def test_buy_plan_direct_creates_pending_order_and_qr():
     assert latest["order_type"] == "sub_pro"
     assert latest["amount_inr"] == 19.0
 
+
+
+@pytest.mark.asyncio
+async def test_short_status_callback_reads_saved_utr_without_charging_an_attempt(tmp_path):
+    from database import Database
+    from handlers.payment import cb_recheck_utr
+
+    test_db = Database(tmp_path / "status.sqlite")
+    await test_db.init_db()
+    uid = 424242
+    order_id = await test_db.create_order(uid, "sub_go", 9)
+    utr = "412345678901"
+    await test_db.record_order_utr(order_id, utr)
+
+    callback = MagicMock()
+    callback.data = f"recheck_utr:{order_id}"
+    callback.from_user.id = uid
+    callback.answer = AsyncMock()
+    callback.message.edit_text = AsyncMock()
+    verify = AsyncMock(return_value=(False, "Awaiting review"))
+    with (
+        patch("handlers.payment.db", test_db),
+        patch("handlers.payment.payment_service.verify_order_utr", verify),
+        patch("handlers.payment.payment_abuse_guard.check_payment_allowed", AsyncMock(return_value=(False, ""))),
+    ):
+        await cb_recheck_utr(callback, AsyncMock())
+
+    verify.assert_awaited_once_with(order_id, utr, user_submission=False)
+    callback.answer.assert_awaited_once()
+    assert "Payment under review" in callback.message.edit_text.await_args.args[0]

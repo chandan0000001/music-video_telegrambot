@@ -186,35 +186,27 @@ class DownloadProgressTracker:
             self.percentage = 100.0
 
     def render_download_card(self) -> str:
-        """Generate GitHub/Telegram-style HTML status card with 0-100% meter."""
-        if self.media_type == "video":
-            icon = "🎬"
-        elif self.media_type == "photo":
-            icon = "📸"
-        elif self.media_type == "gif":
-            icon = "🌀"
-        else:
-            icon = "🎵"
-
+        """Render a compact download status card."""
+        title = html.escape(self.media_title[:70])
         label = html.escape(f"{self.media_type.capitalize()} ({self.quality_label})")
+        if self.status == "processing":
+            return f"⚙️ <b>Preparing {label}</b>\n{title}"
+        size = format_bytes(self.downloaded_bytes)
+        if self.total_bytes <= 0:
+            return f"⬇️ <b>Downloading {label}</b>\n{title}\n\n{size} downloaded"
+
         bar = make_progress_bar(self.percentage)
-        speed_str = f"{format_bytes(self.speed)}/s" if self.speed > 0 else "Calculating..."
-        downloaded_str = format_bytes(self.downloaded_bytes)
-        total_str = format_bytes(self.total_bytes) if self.total_bytes > 0 else "Unknown"
-        eta_str = format_seconds(self.eta) if self.eta is not None else "--:--"
-
-        title_display = self.media_title[:40] + "..." if len(self.media_title) > 40 else self.media_title
-        title_clean = html.escape(title_display)
-
-        text = (
+        details = f"{size} / {format_bytes(self.total_bytes)}"
+        if self.speed > 0:
+            details += f" · {format_bytes(self.speed)}/s"
+        if self.eta is not None:
+            details += f" · {format_seconds(self.eta)} left"
+        return (
             f"⬇️ <b>Downloading {label}</b>\n"
-            f"{icon} <b>Title:</b> <code>{title_clean}</code>\n\n"
-            f"📊 <b>Progress:</b> <code>[{bar}]</code> <b>{self.percentage:.1f}%</b>\n"
-            f"⚡ <b>Speed:</b> <code>{speed_str}</code>\n"
-            f"💾 <b>Size:</b> <code>{downloaded_str} / {total_str}</code>\n"
-            f"⏳ <b>ETA:</b> <code>{eta_str}</code>"
+            f"{title}\n\n"
+            f"<code>{bar}</code> <b>{self.percentage:.1f}%</b>\n"
+            f"{details}"
         )
-        return text
 
 
 class AsyncProgressReporter:
@@ -251,7 +243,10 @@ class AsyncProgressReporter:
 
         while not self._stop_event.is_set():
             # If download is nearly complete, stop sending redundant edits so transitions are smooth
-            if self.tracker.percentage >= 99.9 or (self.tracker.total_bytes > 0 and self.tracker.downloaded_bytes >= self.tracker.total_bytes):
+            if self.tracker.status != "processing" and (
+                self.tracker.percentage >= 99.9
+                or (self.tracker.total_bytes > 0 and self.tracker.downloaded_bytes >= self.tracker.total_bytes)
+            ):
                 try:
                     await asyncio.wait_for(self._stop_event.wait(), timeout=0.3)
                 except asyncio.TimeoutError:
@@ -394,35 +389,21 @@ class UploadProgressTracker:
                 self.eta = int(remaining_bytes / self.speed)
 
     def render_upload_card(self) -> str:
-        if self.media_type == "video":
-            icon = "🎬"
-        elif self.media_type == "photo":
-            icon = "📸"
-        elif self.media_type == "gif":
-            icon = "🌀"
-        else:
-            icon = "🎵"
-
-        part_prefix = f" • {html.escape(self.part_info)}" if self.part_info else ""
+        part = f" · {html.escape(self.part_info)}" if self.part_info else ""
+        title = html.escape(self.media_title[:70])
+        kind = html.escape(self.media_type.capitalize())
         bar = make_progress_bar(self.percentage)
-        speed_str = f"{format_bytes(self.speed)}/s" if self.speed > 0 else "Uploading..."
-        uploaded_str = format_bytes(self.uploaded_bytes)
-        total_str = format_bytes(self.total_bytes)
-        eta_str = format_seconds(self.eta) if self.eta is not None else "--:--"
-
-        title_display = self.media_title[:38] + "..." if len(self.media_title) > 38 else self.media_title
-        title_clean = html.escape(title_display)
-        m_type = html.escape(self.media_type.capitalize())
-
-        text = (
-            f"⬆️ <b>Uploading {m_type}{part_prefix}</b>\n"
-            f"{icon} <b>Title:</b> <code>{title_clean}</code>\n\n"
-            f"📊 <b>Progress:</b> <code>[{bar}]</code> <b>{self.percentage:.1f}%</b>\n"
-            f"⚡ <b>Upload Speed:</b> <code>{speed_str}</code>\n"
-            f"💾 <b>Sent:</b> <code>{uploaded_str} / {total_str}</code>\n"
-            f"⏳ <b>ETA:</b> <code>{eta_str}</code>"
+        details = f"{format_bytes(self.uploaded_bytes)} / {format_bytes(self.total_bytes)}"
+        if self.speed > 0:
+            details += f" · {format_bytes(self.speed)}/s"
+        if self.eta is not None:
+            details += f" · {format_seconds(self.eta)} left"
+        return (
+            f"⬆️ <b>Sending {kind}{part}</b>\n"
+            f"{title}\n\n"
+            f"<code>{bar}</code> <b>{self.percentage:.1f}%</b>\n"
+            f"{details}"
         )
-        return text
 
 
 class TrackedFSInputFile(FSInputFile):

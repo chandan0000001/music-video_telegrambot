@@ -3,8 +3,8 @@ Dedicated X (Twitter) Media Downloader Handler
 Supports original high-res photos, videos, and GIFs from public X/Twitter posts.
 """
 from utils.text_format import legacy_to_html, service_error_html
+import html
 import logging
-import asyncio
 from pathlib import Path
 from aiogram import Router, F
 from aiogram.types import (
@@ -19,6 +19,8 @@ from aiogram.fsm.context import FSMContext
 from aiogram.exceptions import TelegramEntityTooLarge
 
 from database import db
+from utils.callback_data import get_retry_source_message
+from keyboards.quality_keyboard import get_link_retry_keyboard
 from services.twitter_service import twitter_service
 from services.telegram_service import telegram_service
 from services.ffmpeg_service import ffmpeg_service
@@ -36,7 +38,6 @@ from utils.progress import (
     send_vanishing_message,
     vanish_status_message
 )
-from utils.animation_helper import send_download_animation, vanish_download_animation
 from handlers.states import UserStates
 
 logger = logging.getLogger(__name__)
@@ -114,7 +115,9 @@ async def cmd_twitter(message: Message, state: FSMContext) -> None:
     )
 
 
-async def _execute_twitter_download(message: Message, url: str, check_spam: bool = True) -> None:
+async def _execute_twitter_download(
+    message: Message, url: str, check_spam: bool = True, *, status_msg: Message | None = None,
+) -> None:
     """Core download and dispatch pipeline for X/Twitter media with live download and upload meters."""
     user = message.from_user
     user_id = user.id if user else 0
@@ -132,14 +135,15 @@ async def _execute_twitter_download(message: Message, url: str, check_spam: bool
         await send_vanishing_message(message, legacy_to_html(limit_msg), delay=90.0, parse_mode="HTML")
         return
 
-    # Send companion entertainment animation right away so user sees it during inspecting, downloading, and uploading
     chat_id = message.chat.id if message and message.chat else user_id
-    anim_msg = asyncio.create_task(send_download_animation(message.bot, chat_id))
-    status_msg = await message.answer(legacy_to_html("🔍 *Inspecting X (Twitter) media...*"), parse_mode="HTML")
+    checking_text = "🔍 <b>Checking X link…</b>"
+    if status_msg is None:
+        status_msg = await message.reply(checking_text, parse_mode="HTML")
+    else:
+        await status_msg.edit_text(checking_text, parse_mode="HTML", reply_markup=None)
 
     success, media_items, err_msg = await twitter_service.get_tweet_media(url)
     if not success or not media_items:
-        await vanish_download_animation(anim_msg)
         if err_msg and ("access restricted" in err_msg.lower() or "private category" in err_msg.lower() or "members-only" in err_msg.lower()):
             await status_msg.edit_text(
                 service_error_html(err_msg),
@@ -150,7 +154,7 @@ async def _execute_twitter_download(message: Message, url: str, check_spam: bool
 
         await status_msg.edit_text(
             f"❌ {html.escape(err_msg or 'Could not retrieve media from this post.')}",
-            reply_markup=get_back_to_main_keyboard(),
+            reply_markup=get_link_retry_keyboard("twitter"),
             parse_mode="HTML"
         )
         return
@@ -165,12 +169,8 @@ async def _execute_twitter_download(message: Message, url: str, check_spam: bool
         status_msg=status_msg
     )
     if not acquired:
-        await vanish_download_animation(anim_msg)
         return
 
-    # Ensure animation message exists
-    if not anim_msg:
-        anim_msg = await send_download_animation(message.bot, chat_id)
 
     job_dir = twitter_service._get_job_dir()
 
@@ -193,8 +193,8 @@ async def _execute_twitter_download(message: Message, url: str, check_spam: bool
         await queue_manager.release_download_slot(user_id)
 
     if not downloaded:
-        await vanish_download_animation(anim_msg)
-        await status_msg.edit_text(legacy_to_html("❌ *Failed to download media files. Please try again.*"), parse_mode="HTML")
+        await status_msg.edit_text("❌ <b>Download failed</b>\nPlease try again.",
+                                   reply_markup=get_link_retry_keyboard("twitter"), parse_mode="HTML")
         await cleanup_dir_async(job_dir)
         return
 
@@ -347,7 +347,8 @@ async def _execute_twitter_download(message: Message, url: str, check_spam: bool
                         if not thumb_path.exists():
                             await ffmpeg_service.extract_thumbnail(f_path, thumb_path)
 
-                        await telegram_service.send_video_file(
+                        await up_reporter.stop(render_final=False)
+                        sent = await telegram_service.send_video_file(
                             bot=message.bot,
                             chat_id=chat_id,
                             file_path=f_path,
@@ -358,6 +359,11 @@ async def _execute_twitter_download(message: Message, url: str, check_spam: bool
                             thumbnail_path=thumb_path if thumb_path.exists() else None,
                             status_message=status_msg
                         )
+                        if not sent:
+                            raise RuntimeError("Could not send album video")
+                        up_tracker.on_bytes_read(f_path.stat().st_size)
+                        up_reporter = AsyncUploadProgressReporter(status_msg, up_tracker)
+                        up_reporter.start()
 
         # Record download in database
         await db.record_download(
@@ -370,22 +376,19 @@ async def _execute_twitter_download(message: Message, url: str, check_spam: bool
             status="completed"
         )
 
-        # Vanish the progress status message and animation cleanly in parallel
-        await asyncio.gather(
-            up_reporter.vanish(delay=0.1),
-            vanish_download_animation(anim_msg, delay=0.1),
-            return_exceptions=True,
-        )
+        await up_reporter.vanish(delay=0.1)
 
     except Exception as e:
+        await up_reporter.stop(render_final=False)
         logger.error(f"Error delivering Twitter media to user {user_id}: {e}", exc_info=True)
-        await vanish_download_animation(anim_msg)
         try:
-            await status_msg.edit_text(legacy_to_html(f"❌ *Failed to deliver media:* {str(e)[:100]}"), parse_mode="HTML")
+            await status_msg.edit_text(
+                "❌ <b>Delivery failed</b>\nPlease try again.",
+                reply_markup=get_link_retry_keyboard("twitter"), parse_mode="HTML",
+            )
         except Exception:
             pass
     finally:
-        await vanish_download_animation(anim_msg, delay=0.1)
         await up_reporter.stop(render_final=False)
         await queue_manager.release_upload_slot(user_id)
         await cleanup_dir_async(job_dir)
@@ -431,3 +434,20 @@ async def handle_direct_twitter_url(message: Message, state: FSMContext) -> None
 
     await state.clear()
     await _execute_twitter_download(message, text)
+
+
+@router.callback_query(F.data == "retry_link:twitter")
+async def cb_retry_twitter_link(callback: CallbackQuery, state: FSMContext) -> None:
+    source = get_retry_source_message(callback)
+    if source is None:
+        await callback.answer("Please send the original link again.", show_alert=True)
+        return
+    url = source.text.strip()
+    if "://" not in url:
+        url = "https://" + url
+    if not is_valid_twitter_url(url):
+        await callback.answer("Please send the original link again.", show_alert=True)
+        return
+    await callback.answer()
+    await state.clear()
+    await _execute_twitter_download(source, url, status_msg=callback.message)

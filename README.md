@@ -39,26 +39,26 @@ Detailed guides live in [`docs/`](docs/):
 | :--- | :--- |
 | **[💻 Installation & Deployment](docs/INSTALLATION.md)** | Arch, Ubuntu, macOS, Windows & Termux setup, `@BotFather`, `.env` configuration, and 24/7 `systemd` VPS setup |
 | **[📖 Features, Payments & Admin](docs/FEATURES_AND_PAYMENTS.md)** | YouTube Music/4K, Instagram & X original quality, FamPay UPI & queued Gmail auto-verification, referrals, coupons & `/admin` commands |
-| **[🛡️ Security, Testing & FAQs](docs/SECURITY_AND_FAQ.md)** | Payment anti-fraud/anti-spam rules, DKIM/SPF checks, security review logs, `pytest` guide (`228 passed`) & FAQs |
+| **[🛡️ Security, Testing & FAQs](docs/SECURITY_AND_FAQ.md)** | Payment anti-fraud/anti-spam rules, DKIM/SPF checks, security review logs, `pytest` guide (`299 passed`) & FAQs |
 | **[⚙️ Environment Template](.env.example)** | Ready-to-copy `.env` variables for tokens, FamPay UPI, Gmail IMAP verification, tiers & concurrency limits |
 
 ---
 
 ## 📱 Main Menu & Navigation
 
-Send `/start` for a framed welcome card and a clean collapsible Quick Bar below the input box:
+Send `/start` for a welcome message and two rows of Telegram reply buttons.
 
 | Row | Buttons |
 | --- | --- |
-| **Page 1 — Primary** | ❤️ DONATE · 🎵 SEARCH SONG |
-| **Page 1 — Platforms** | ▶️ YOUTUBE · 📸 INSTAGRAM · 𝕏 X/Twitter |
-| **Page 1 — Status & Menu** | 💎 STATUS · ☰ MORE |
-| **☰ MORE** | 🎁 INVITE & EARN · 🎟 REDEEM COUPON · 📜 HISTORY · ❔ HELP · ⚙️ ADMIN · 🏠 MAIN MENU |
+| Platforms | ▶️ YouTube · 📸 Instagram · 𝕏 X/Twitter |
+| Actions | 🎵 Search Song · ☰ More |
+| More | VIP Plans · Status · Invite & Earn · Redeem Coupon · History · Help · Donate · Main Menu |
 
-- **YouTube** opens Music/Audio and Video (`144p`–`2160p`) selection menus.
-- **Instagram & 𝕏** fetch original uploaded quality with zero downscaling or upscaling.
-- **💎 STATUS** (`/status` / `/plan`) displays your currently active VIP tier, daily HD quota & expiry.
-- **❤️ DONATE** (`/donate`) opens the `₹4+` INR UPI support QR flow.
+Administrators also see the Admin button under **More**.
+
+- **YouTube:** Paste a link or open the YouTube menu. Available video qualities through 720p are free. Choose a paid pass for higher qualities.
+- **Checkout:** Pay the exact amount shown in the UPI QR card, then submit the 12-digit UTR. Use **Check status** if your payment is under review.
+- **Instagram & X:** Paste a link to fetch media in its original quality.
 
 ---
 
@@ -74,7 +74,13 @@ Send `/start` for a framed welcome card and a clean collapsible Quick Bar below 
 
 ---
 
-## 🏗️ Architecture Overview
+## 🏗️ Architecture & Animated Workflow
+
+<div align="center">
+  <img src="assets/workflow-flow.gif" alt="Animated end-to-end Telegram bot workflow: Input & Spam Guard -> Quality Picker -> FamPay UPI & DKIM -> Priority Queue -> yt-dlp + FFmpeg -> MTProto Upload" width="820" />
+</div>
+
+<br>
 
 ```mermaid
 flowchart TD
@@ -105,7 +111,7 @@ cp .env.example .env   # Fill BOT_TOKEN, ADMIN_IDS, PAYMENT_UPI_ID, etc.
 python bot.py
 ```
 
-Run the test suite (`228 passed in 23.01s`):
+Run the test suite (`299 passed in 36.30s`):
 ```bash
 pytest tests/ -v
 ```

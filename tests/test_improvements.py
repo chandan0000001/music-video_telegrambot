@@ -46,8 +46,6 @@ async def test_quota_refund_on_failed_vip_video_download(tmp_path: Path):
 
     with (
         patch("handlers.video.db", test_db),
-        patch("handlers.video.send_download_animation", AsyncMock(return_value=None)),
-        patch("handlers.video.vanish_download_animation", AsyncMock()),
         patch("handlers.video.queue_manager.can_user_start_job", AsyncMock(return_value=(True, ""))),
         patch("handlers.video.queue_manager.acquire_download_slot", AsyncMock(return_value=True)),
         patch("handlers.video.queue_manager.release_download_slot", AsyncMock()),
@@ -189,7 +187,8 @@ async def test_cancel_phrase_does_not_leak_admin_button_to_regular_user():
     assert isinstance(kb, ReplyKeyboardMarkup)
     labels = [btn.text for row in kb.keyboard for btn in row]
     assert "⚙️ ADMIN" not in labels
-    assert "❤️ DONATE" in labels
+    assert "☰ MORE" in labels
+    assert "❤️ DONATE" not in labels
 
 
 @pytest.mark.asyncio
@@ -239,6 +238,57 @@ async def test_plan_command_renders_free_and_vip_status(tmp_path: Path):
         assert "60/60" in msg.answer.call_args.kwargs["text"]
 
         await cmd_or_cb_plan(msg)
-        assert "VIP SUBSCRIPTION PLANS" in msg.answer.call_args.kwargs["text"]
-        assert "Light 1080p Pass" in msg.answer.call_args.kwargs["text"]
+        assert "720p are free" in msg.answer.call_args.kwargs["text"]
+        assert "Light 1080p" in msg.answer.call_args.kwargs["text"]
 
+
+
+@pytest.mark.asyncio
+async def test_720p_starts_without_a_subscription_or_quota_check():
+    callback = MagicMock(spec=CallbackQuery)
+    callback.data = "vdl:dQw4w9WgXcQ:720p"
+    callback.from_user = User(id=123456, is_bot=False, first_name="Free")
+    callback.answer = AsyncMock()
+    callback.message = MagicMock(text="Title: Sample video")
+    callback.bot = MagicMock()
+    callback.message.edit_text = AsyncMock()
+    with (
+        patch("utils.selection_session.selection_session_manager.enforce_session_validity", AsyncMock(return_value=True)),
+        patch("handlers.video.db.is_user_blocked", AsyncMock(return_value=False)),
+        patch("handlers.video.db.get_user_subscription", AsyncMock()) as subscription,
+        patch("handlers.video.db.use_subscription_video_quota", AsyncMock()) as quota,
+        patch("handlers.video.execute_video_download_pipeline", AsyncMock()) as download,
+    ):
+        await cb_start_video_download(callback)
+
+    subscription.assert_not_called()
+    quota.assert_not_called()
+    download.assert_awaited_once()
+    assert download.await_args.kwargs["resolution"] == "720p"
+    assert not download.await_args.kwargs["quota_deducted"]
+
+
+@pytest.mark.asyncio
+async def test_free_format_selection_keeps_portrait_720p_below_full_hd(tmp_path):
+    import yt_dlp
+
+    formats = [
+        {"format_id": "portrait720", "width": 720, "height": 1280, "vcodec": "avc1", "acodec": "none", "ext": "mp4"},
+        {"format_id": "portrait1080", "width": 1080, "height": 1920, "vcodec": "avc1", "acodec": "none", "ext": "mp4"},
+        {"format_id": "audio", "vcodec": "none", "acodec": "aac", "ext": "m4a"},
+    ]
+    for fmt in formats:
+        fmt["url"] = f"https://example.invalid/{fmt['format_id']}"
+    selected = []
+
+    def check_formats(opts, *args):
+        with yt_dlp.YoutubeDL({"quiet": True}) as ydl:
+            selector = ydl.build_format_selector(opts["format"])
+            selected.extend(selector({"formats": formats, "has_merged_format": False, "incomplete_formats": False}))
+
+    service = MediaService(tmp_path)
+    with patch.object(service, "_sync_download", side_effect=check_formats):
+        await service.process_video("https://youtu.be/dQw4w9WgXcQ", "720p", job_dir=tmp_path)
+
+    assert selected
+    assert selected[0]["requested_formats"][0]["format_id"] == "portrait720"

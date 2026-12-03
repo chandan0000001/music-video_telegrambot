@@ -38,7 +38,7 @@ def build_referral_panel(user_id: int, stats: dict) -> tuple[str, InlineKeyboard
     ref_link = f"https://t.me/{BOT_USERNAME}?start=ref_{user_id}"
 
     share_text = (
-        "🎵 Download high quality 320kbps MP3s and 1080p Full HD videos for free with @songsuperzxbot!"
+        "🎵 Download music and YouTube videos through 720p for free with @songsuperzxbot!"
     )
     encoded_share_url = (
         f"https://t.me/share/url?url={urllib.parse.quote(ref_link)}&text={urllib.parse.quote(share_text)}"

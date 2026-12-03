@@ -24,7 +24,6 @@ from keyboards.quality_keyboard import (
 from keyboards.main_menu import get_back_to_main_keyboard
 from utils.queue_manager import queue_manager
 from utils.progress import DownloadProgressTracker, AsyncProgressReporter, vanish_status_message
-from utils.animation_helper import send_download_animation, vanish_download_animation
 from utils.task_registry import task_registry
 
 logger = logging.getLogger(__name__)
@@ -59,6 +58,7 @@ async def cb_choose_video_quality(callback: CallbackQuery) -> None:
             try:
                 await callback.message.edit_text(
                     f"❌ <b>Could not load video streams:</b>\n{safe_err}",
+                    reply_markup=get_retry_keyboard(f"opt_video:{video_id}", f"sel:{video_id}"),
                     parse_mode="HTML"
                 )
             except Exception:
@@ -71,95 +71,68 @@ async def cb_choose_video_quality(callback: CallbackQuery) -> None:
                     pass
         return
 
-    resolutions = info.get("available_resolutions", [])
-    if not resolutions:
-        logger.warning(f"No specific resolutions detected by extractor for {canonical_url}. Falling back to standard universal tiers.")
-        resolutions = ["144p", "240p", "360p", "480p", "720p", "1080p", "1440p", "2160p"]
-
-    user = callback.from_user
-    user_id = user.id if user else 0
+    resolutions = info.get("available_resolutions") or []
+    user_id = callback.from_user.id
     is_admin = user_id in ADMIN_IDS
     sub = await db.get_user_subscription(user_id)
     has_active_sub = bool(sub and sub.get("is_active"))
-
-    admin_banner = "👑 <b>Admin Access:</b> All resolutions unlocked (Free &amp; Unlimited)\n" if is_admin else (
-        f"⚡ <b>VIP Pass Active ({html.escape(sub['plan_tier'].capitalize())}):</b> {sub['today_remaining']}/{sub['daily_limit']} HD videos remaining today\n" if has_active_sub else ""
-    )
-
-    safe_title = html.escape(info.get("title", "Unknown Title"))
-    safe_duration = html.escape(info.get("duration_str", "00:00"))
-
+    title = html.escape(str(info.get("title") or "Untitled video")[:240])
+    duration = html.escape(str(info.get("duration_str") or ""))
     text = (
-        "🎬 <b>VIDEO RESOLUTION SELECTION</b>\n"
-        "────────────────────\n"
-        f"🎬 <b>Title:</b> {safe_title}\n"
-        f"⏱ <b>Duration:</b> <code>{safe_duration}</code>\n"
-        "────────────────────\n"
-        "✨ <b>144p – 720p HD:</b> 100% Free\n"
-        "⚡ <b>1080p · 2K · 4K:</b> VIP Pass\n"
-        "────────────────────\n"
-        f"{admin_banner}"
-        "Select a genuinely available resolution below (low to high):"
+        "🎬 <b>Choose video quality</b>\n\n"
+        f"<b>Title:</b> {title}\n"
+        f"Duration: {duration}\n\n"
+        "Through <b>720p</b> is free. Higher qualities require a paid pass."
     )
+    if not set(resolutions).intersection(SUPPORTED_VIDEO_RESOLUTIONS):
+        text += "\n\nNo supported video quality is available for this link."
+    if is_admin:
+        text += "\nAdmin access · All available qualities unlocked."
+    elif has_active_sub:
+        text += f"\nPremium videos today: {sub['today_remaining']}/{sub['daily_limit']} remaining."
 
     if callback.message:
-        sub_tier = sub.get("plan_tier") if sub else None
-        try:
-            await callback.message.edit_text(
-                text=text,
-                reply_markup=get_video_quality_keyboard(
-                    video_id=video_id,
-                    available_resolutions=resolutions,
-                    is_admin=is_admin,
-                    has_active_sub=has_active_sub,
-                    plan_tier=sub_tier,
-                ),
-                parse_mode="HTML"
-            )
-        except Exception as e:
-            logger.warning(f"Failed to edit with HTML in cb_choose_video_quality: {e}. Fallback to plain text.")
-            plain_text = (
-                f"🎬 Video Resolution Selection\n\n"
-                f"Title: {info.get('title', 'Unknown Title')}\n"
-                f"Duration: {info.get('duration_str', '00:00')}\n\n"
-                f"Select a genuinely available resolution below (low to high):"
-            )
-            await callback.message.edit_text(
-                text=plain_text,
-                reply_markup=get_video_quality_keyboard(
-                    video_id=video_id,
-                    available_resolutions=resolutions,
-                    is_admin=is_admin,
-                    has_active_sub=has_active_sub,
-                    plan_tier=sub_tier,
-                ),
-                parse_mode=None
-            )
-
-        # Track quality selection session with 10-min TTL
-        await selection_session_manager.register_session(
-            bot=callback.bot,
-            user_id=user_id,
-            chat_id=callback.message.chat.id,
-            message_id=callback.message.message_id,
-            video_id=video_id
+        await callback.message.edit_text(
+            text=text,
+            reply_markup=get_video_quality_keyboard(
+                video_id, resolutions, is_admin, has_active_sub, sub.get("plan_tier") if sub else None,
+            ),
+            parse_mode="HTML",
         )
-    await callback.answer()
+        await selection_session_manager.register_session(
+            bot=callback.bot, user_id=user_id, chat_id=callback.message.chat.id,
+            message_id=callback.message.message_id, video_id=video_id,
+        )
 
 
-async def _send_quota_exhausted_notice(callback: CallbackQuery, status_msg: Message, sub: dict[str, Any]) -> None:
-    """Notify subscriber when daily HD quota is exhausted and schedule auto-vanish."""
-    await callback.answer("Daily video quota reached!", show_alert=True)
-    plan_name = sub.get("plan_tier", "").capitalize()
-    limit_num = sub.get("daily_limit", 0)
-    await status_msg.edit_text(
-        legacy_to_html(f"🎬 **Aaj ka quota khatam babu bhaiya! Pura internet aaj hi download karega kya? 😂**\n\n"
-        f"You have used all **{limit_num} VIP videos** for today on your {plan_name} plan.\n\n"
-        f"💡 *5:30 AM IST (00:00 UTC) ko quota reset hoga!*\n"
-        f"Standard qualities (144p - 720p HD) aur music downloads abhi bhi completely free hain!"),
-        parse_mode="HTML"
+async def _cached_free_quality(video_id: str) -> Optional[str]:
+    """Offer the highest free quality from the already inspected video."""
+    if not media_service._get_cached_raw_info(video_id):
+        return None
+    success, info, _ = await media_service.get_media_info(video_id)
+    if not success or not info:
+        return None
+    return max(
+        (res for res in info.get("available_resolutions", [])
+         if res in SUPPORTED_VIDEO_RESOLUTIONS and res[:-1].isdigit() and int(res[:-1]) <= 720),
+        key=lambda res: int(res[:-1]),
+        default=None,
     )
-    asyncio.create_task(vanish_status_message(status_msg, delay=90.0))
+
+
+async def _send_quota_exhausted_notice(
+    callback: CallbackQuery, status_msg: Message, sub: dict[str, Any], video_id: str, resolution: str,
+) -> None:
+    await callback.answer()
+    free_quality = await _cached_free_quality(video_id)
+    await status_msg.edit_text(
+        f"⏳ <b>Daily premium limit reached</b>\n\n"
+        f"You've used your {sub.get('daily_limit', 0)} premium videos for today. "
+        "Your quota resets at <b>5:30 AM IST</b> (00:00 UTC).\n\n"
+        "Available qualities through 720p are still free.",
+        reply_markup=get_paywall_keyboard(video_id, resolution, free_quality, quota_exhausted=True),
+        parse_mode="HTML",
+    )
 
 
 @router.callback_query(F.data.startswith("vdl:"))
@@ -184,8 +157,6 @@ async def cb_start_video_download(callback: CallbackQuery) -> None:
     from utils.selection_session import selection_session_manager
     if not await selection_session_manager.enforce_session_validity(callback, video_id):
         return
-    selection_session_manager.clear_session(user_id)
-
     status_msg = callback.message
     if not status_msg:
         return
@@ -203,39 +174,22 @@ async def cb_start_video_download(callback: CallbackQuery) -> None:
 
         if not is_admin and not has_active_sub:
             if sub_active and tier_allows_res and sub.get("today_remaining", 0) <= 0:
-                await _send_quota_exhausted_notice(callback, status_msg, sub)
+                await _send_quota_exhausted_notice(callback, status_msg, sub, video_id, resolution)
                 return
 
-            go_price = SUBSCRIPTION_PLANS.get("go", {}).get("price", 9)
-            pro_price = SUBSCRIPTION_PLANS.get("pro", {}).get("price", 19)
-            max_price = SUBSCRIPTION_PLANS.get("max", {}).get("price", 149)
-            res_label = (
-                "4K UHD (2160p)" if resolution == "2160p"
-                else ("2K QHD (1440p)" if resolution == "1440p" else "1080p Full HD")
-            )
-            upgrade_note = (
-                f"⚡ <i>Your current Light Pass covers up to 1080p. Upgrade below for {html.escape(res_label)}:</i>\n\n"
-                if (sub_active and needs_4k and not tier_allows_res)
-                else f"Unlock <b>{html.escape(res_label)}</b> with a light monthly or annual pass:\n\n"
-            )
-            light_line = (
-                f"⚡ <b>Light 1080p:</b> <code>₹{go_price} / 30 Days</code> (30 HD/day)\n"
-                if resolution == "1080p" else ""
-            )
+            await callback.answer()
+            plan = SUBSCRIPTION_PLANS["pro" if needs_4k else "go"]
+            free_quality = await _cached_free_quality(video_id)
+            res_label = {"2160p": "4K (2160p)", "1440p": "2K (1440p)"}.get(resolution, resolution)
             paywall_text = (
-                f"💎 <b>PREMIUM VIDEO ACCESS ({html.escape(resolution)})</b>\n"
-                "────────────────────\n"
-                "✨ Standard qualities (<code>144p</code> – <code>720p HD</code>) &amp; music are <b>100% Free</b>.\n"
-                f"{upgrade_note}"
-                f"{light_line}"
-                f"🚀 <b>Pro 4K Pass:</b> <code>₹{pro_price} / 30 Days</code> (2K/4K • 60/day)\n"
-                f"👑 <b>Max VIP Annual:</b> <code>₹{max_price} / 1 Year</code> (All 4K/2GB • 150/day)\n"
-                "────────────────────\n"
-                "👇 <i>Tap below to generate your instant INR UPI QR code:</i>"
+                f"🔒 <b>Unlock {res_label}</b>\n\n"
+                f"<b>{html.escape(plan['name'])}</b> · ₹{plan['price']} for {plan['days']} days\n"
+                f"Includes {plan['daily_limit']} premium videos per day.\n\n"
+                "Pay once via UPI. Available qualities through 720p are free."
             )
             await status_msg.edit_text(
                 text=paywall_text,
-                reply_markup=get_paywall_keyboard(video_id, resolution),
+                reply_markup=get_paywall_keyboard(video_id, resolution, free_quality),
                 parse_mode="HTML"
             )
             await selection_session_manager.register_session(
@@ -245,20 +199,21 @@ async def cb_start_video_download(callback: CallbackQuery) -> None:
                 message_id=status_msg.message_id,
                 video_id=video_id
             )
-            await callback.answer()
             return
         elif has_active_sub and not is_admin:
             quota_deducted = await db.use_subscription_video_quota(user_id)
             if not quota_deducted:
-                await _send_quota_exhausted_notice(callback, status_msg, sub)
+                await _send_quota_exhausted_notice(callback, status_msg, sub, video_id, resolution)
                 return
 
+    selection_session_manager.clear_session(user_id)
     preserved_title = None
     if status_msg.text and "Title:" in status_msg.text:
         try:
             preserved_title = status_msg.text.split("Title:")[1].split("\n")[0].strip()
         except Exception:
-            preserved_title = None
+            selection_session_manager.clear_session(user_id)
+    preserved_title = None
     if not preserved_title:
         cached = media_service._get_cached_raw_info(video_id)
         if cached and cached.get("title"):
@@ -290,7 +245,6 @@ async def execute_video_download_pipeline(
     resolution: str,
     user_id: int,
     bot=None,
-    anim_msg: Optional[Message] = None,
     video_title: Optional[str] = None,
     quota_deducted: bool = False,
     quota_date: Optional[str] = None
@@ -339,9 +293,6 @@ async def execute_video_download_pipeline(
     retry_cb = f"vdl:{video_id}:{resolution}"
     back_cb = f"opt_video:{video_id}"
 
-    if anim_msg is None:
-        anim_msg = asyncio.create_task(send_download_animation(bot, chat_id))
-
     try:
         job_dir = media_service._get_job_dir()
         media_title = video_title or f"YouTube Video ({video_id})"
@@ -355,7 +306,6 @@ async def execute_video_download_pipeline(
         can_start, limit_msg = await queue_manager.can_user_start_job(user_id)
         if not can_start:
             await _refund_quota_if_needed()
-            await vanish_download_animation(anim_msg)
             await status_msg.edit_text(legacy_to_html(limit_msg), parse_mode="HTML")
             return
 
@@ -364,7 +314,6 @@ async def execute_video_download_pipeline(
         has_disk, _ = await check_disk_space_available_async(min_free_mb=1000)
         if not has_disk:
             await _refund_quota_if_needed()
-            await vanish_download_animation(anim_msg)
             await status_msg.edit_text(
                 legacy_to_html("⚠️ **Server Storage Busy**\n\n"
                 "The server's media buffer is currently handling multiple large downloads. "
@@ -382,7 +331,6 @@ async def execute_video_download_pipeline(
         )
         if not acquired:
             await _refund_quota_if_needed()
-            await vanish_download_animation(anim_msg)
             return
         acquired_slot = True
 
@@ -417,7 +365,6 @@ async def execute_video_download_pipeline(
 
         if not success or not result:
             await _refund_quota_if_needed()
-            await vanish_download_animation(anim_msg)
             await db.update_download_status(download_id, "failed")
             if err and (
                 "access restricted" in err.lower()
@@ -458,14 +405,9 @@ async def execute_video_download_pipeline(
 
         if sent:
             await db.update_download_status(download_id, "completed")
-            await asyncio.gather(
-                vanish_status_message(status_msg, delay=0.1),
-                vanish_download_animation(anim_msg, delay=0.1),
-                return_exceptions=True,
-            )
+            await vanish_status_message(status_msg, delay=0.1)
         else:
             await _refund_quota_if_needed()
-            await vanish_download_animation(anim_msg)
             await db.update_download_status(download_id, "failed")
             await telegram_service.update_status_with_keyboard(
                 status_msg,
@@ -479,7 +421,6 @@ async def execute_video_download_pipeline(
         await _refund_quota_if_needed()
         if reporter:
             await reporter.stop()
-        await vanish_download_animation(anim_msg)
         await db.update_download_status(download_id, "cancelled")
         try:
             await telegram_service.update_status(
@@ -494,7 +435,6 @@ async def execute_video_download_pipeline(
         await _refund_quota_if_needed()
         if reporter:
             await reporter.stop()
-        await vanish_download_animation(anim_msg)
         logger.exception(f"Unhandled video processing error for {canonical_url}: {e}")
         await db.update_download_status(download_id, "failed")
         await telegram_service.update_status_with_keyboard(
@@ -506,7 +446,6 @@ async def execute_video_download_pipeline(
     finally:
         if reporter:
             await reporter.stop()
-        await vanish_download_animation(anim_msg)
         task_registry.unregister(user_id, task=current_task)
         if acquired_slot:
             await queue_manager.release_download_slot(user_id)

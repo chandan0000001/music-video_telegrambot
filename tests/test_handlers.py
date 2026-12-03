@@ -122,7 +122,8 @@ def test_welcome_text_personalization():
     assert "Chandan" in text
     assert "Music &amp; Video" in text
     assert "YouTube" in text
-    assert "Instagram or X" in text
+    assert "Instagram, or X" in text
+    assert "Search Song" in text
 
 
 @pytest.mark.asyncio
@@ -146,31 +147,31 @@ async def test_ytmusic_command_prompts_hub():
 
 
 def test_video_quality_keyboard_badges():
-    """Verify video keyboard marks 144p-720p Free, 1080p ₹9/mo, 2K/4K ₹19/mo, and respects tier unlock."""
+    """Verify quality labels and upgrade options reflect access by tier."""
     from keyboards.quality_keyboard import get_video_quality_keyboard, get_paywall_keyboard
     kb = get_video_quality_keyboard("test_vid", ["144p", "360p", "480p", "720p", "1080p", "2160p"])
 
     button_texts = [btn.text for row in kb.inline_keyboard for btn in row]
-    assert any("144p (Free)" in t for t in button_texts)
-    assert any("360p (Free)" in t for t in button_texts)
-    assert any("480p (Free)" in t for t in button_texts)
-    assert any("720p (Free)" in t for t in button_texts)
-    assert any("1080p (₹9/mo)" in t for t in button_texts)
-    assert any("2160p (₹19/mo)" in t for t in button_texts)
+    assert any("144p · Free" in t for t in button_texts)
+    assert any("360p · Free" in t for t in button_texts)
+    assert any("480p · Free" in t for t in button_texts)
+    assert any("720p · Free" in t for t in button_texts)
+    assert any("1080p · VIP" in t for t in button_texts)
+    assert any("4K · Pro / MAX" in t for t in button_texts)
 
     # Admin view: NO money amounts or prices shown!
     admin_kb = get_video_quality_keyboard("test_vid", ["144p", "360p", "480p", "720p", "1080p"], is_admin=True)
     admin_btn_texts = [btn.text for row in admin_kb.inline_keyboard for btn in row]
     assert not any("₹" in t for t in admin_btn_texts), "Admin buttons must never show monetary amounts!"
-    assert any("Admin VIP" in t for t in admin_btn_texts), "Admin buttons must show VIP badge!"
+    assert any("1080p · Unlocked" in t for t in admin_btn_texts)
 
     # Light Pass (go) unlocks 1080p cleanly while keeping 4K gated at ₹19/mo
     light_kb = get_video_quality_keyboard(
         "test_vid", ["720p", "1080p", "2160p"], has_active_sub=True, plan_tier="go"
     )
     light_texts = [btn.text for row in light_kb.inline_keyboard for btn in row]
-    assert any("1080p (VIP Pass)" in t for t in light_texts)
-    assert any("2160p (₹19/mo)" in t for t in light_texts)
+    assert any("1080p · Unlocked" in t for t in light_texts)
+    assert any("4K · Pro / MAX" in t for t in light_texts)
 
     # Pro / Max subscriber unlocks both 1080p and 2160p
     pro_kb = get_video_quality_keyboard(
@@ -178,20 +179,21 @@ def test_video_quality_keyboard_badges():
     )
     pro_texts = [btn.text for row in pro_kb.inline_keyboard for btn in row]
     assert not any("₹" in t for t in pro_texts), "4K Subscriber buttons must not show price tags!"
-    assert any("2160p (VIP Pass)" in t for t in pro_texts)
+    assert any("4K · Unlocked" in t for t in pro_texts)
 
-    pay_kb = get_paywall_keyboard("test_vid", "1080p")
+    pay_kb = get_paywall_keyboard("test_vid", "1080p", "720p")
     pay_callbacks = [btn.callback_data for row in pay_kb.inline_keyboard for btn in row if btn.callback_data]
     assert any("pay:go:test_vid:1080p" in c for c in pay_callbacks)
-    assert any("pay:pro:test_vid:1080p" in c for c in pay_callbacks)
-    assert any("pay:max:test_vid:1080p" in c for c in pay_callbacks)
+    assert [c for c in pay_callbacks if c.startswith("pay:")] == ["pay:go:test_vid:1080p"]
+    assert "vdl:test_vid:720p" in pay_callbacks
+    assert "menu:plan" in pay_callbacks
     assert not any("pay:single:" in c for c in pay_callbacks)
 
     pay_4k_kb = get_paywall_keyboard("test_vid", "2160p")
     pay_4k_callbacks = [btn.callback_data for row in pay_4k_kb.inline_keyboard for btn in row if btn.callback_data]
     assert not any("pay:go:" in c for c in pay_4k_callbacks)
     assert any("pay:pro:test_vid:2160p" in c for c in pay_4k_callbacks)
-    assert any("pay:max:test_vid:2160p" in c for c in pay_4k_callbacks)
+    assert "menu:plan" in pay_4k_callbacks
 
 
 def test_payment_pricing_and_qr_generation():
@@ -574,8 +576,8 @@ async def test_admin_clear_search_history():
 
 
 @pytest.mark.asyncio
-async def test_unsupported_link_funny_reply():
-    """Verify funny reply is sent when an unsupported link (e.g. tiktok, facebook) is sent."""
+async def test_unsupported_link_explains_supported_platforms():
+    """Verify unsupported links get a clear explanation."""
     from handlers.search import handle_user_text
     mock_msg = MagicMock(spec=Message)
     mock_msg.text = "https://facebook.com/watch?v=12345"
@@ -586,7 +588,7 @@ async def test_unsupported_link_funny_reply():
 
     await handle_user_text(mock_msg, mock_state)
     mock_msg.answer.assert_awaited_once()
-    assert "Jaannii gharr akke marunga valid link bhejj" in mock_msg.answer.call_args[0][0]
+    assert "YouTube, Instagram, or X" in mock_msg.answer.call_args[0][0]
 
 
 @pytest.mark.asyncio
@@ -641,8 +643,8 @@ async def test_emoji_or_blank_funny_reply():
 
 
 @pytest.mark.asyncio
-async def test_invalid_utr_funny_reply():
-    """Verify funny reply when user enters non-12-digit UTR in payment."""
+async def test_invalid_utr_explains_required_format():
+    """Verify invalid UTR input gets actionable payment guidance."""
     from handlers.payment import handle_utr_input
     mock_msg = MagicMock(spec=Message)
     mock_msg.text = "fake_utr_123"
@@ -652,7 +654,7 @@ async def test_invalid_utr_funny_reply():
 
     await handle_utr_input(mock_msg, mock_state)
     mock_msg.answer.assert_awaited_once()
-    assert "Bhai ye kaisa UTR number hai? Hawa me payment ho gayi kya" in mock_msg.answer.call_args[0][0]
+    assert "Enter a 12-digit UTR" in mock_msg.answer.call_args[0][0]
 
 
 @pytest.mark.asyncio

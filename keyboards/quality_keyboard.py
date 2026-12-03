@@ -7,7 +7,7 @@ from utils.task_registry import task_token
 from typing import List, Dict, Optional
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
-from config import SUBSCRIPTION_PLANS, is_4k_capable_plan, MIN_DONATE_AMOUNT
+from config import SUBSCRIPTION_PLANS, is_4k_capable_plan, MIN_DONATE_AMOUNT, SUPPORTED_VIDEO_RESOLUTIONS
 
 
 def get_audio_format_keyboard(video_id: str) -> InlineKeyboardMarkup:
@@ -60,82 +60,56 @@ def get_video_quality_keyboard(
     has_active_sub: bool = False,
     plan_tier: Optional[str] = None,
 ) -> InlineKeyboardMarkup:
-    """
-    Generate video quality buttons sorted strictly from low to high.
-    - 144p to 720p: 100% Free for all users.
-    - 1080p: Unlocked with Light 1080p (₹9/mo) or higher pass.
-    - 1440p / 2160p: Unlocked with Pro 4K (₹19/mo) or MAX VIP (₹149/yr).
-    """
-    go_p = SUBSCRIPTION_PLANS.get("go", {}).get("price", 9)
-    pro_p = SUBSCRIPTION_PLANS.get("pro", {}).get("price", 19)
-    can_4k = is_4k_capable_plan(plan_tier) if has_active_sub else False
-
+    """Label available resolutions with their access level."""
+    resolutions = sorted(
+        {res for res in available_resolutions if res in SUPPORTED_VIDEO_RESOLUTIONS and res[:-1].isdigit()},
+        key=lambda res: int(res[:-1]),
+    )
     buttons = []
-    # Two buttons per row for neat presentation
-    row = []
-    for res in available_resolutions:
-        if res in ("144p", "240p", "360p", "480p", "720p"):
-            btn_text = f"🎬 {res} (Free)"
-        elif is_admin:
-            btn_text = f"👑 {res} (Admin VIP)"
-        elif res == "1080p":
-            btn_text = "⚡ 1080p (VIP Pass)" if has_active_sub else f"🔒 1080p (₹{go_p}/mo)"
+    for res in resolutions:
+        height = int(res[:-1])
+        quality = {"1440p": "2K", "2160p": "4K"}.get(res, res)
+        if height <= 720:
+            label = f"{quality} · Free"
+        elif is_admin or (has_active_sub and (height <= 1080 or is_4k_capable_plan(plan_tier))):
+            label = f"{quality} · Unlocked"
         else:
-            btn_text = f"🚀 {res} (VIP Pass)" if can_4k else f"🔒 {res} (₹{pro_p}/mo)"
-        row.append(InlineKeyboardButton(text=btn_text, callback_data=f"vdl:{video_id}:{res}"))
-        if len(row) == 2:
-            buttons.append(row)
-            row = []
-    if row:
-        buttons.append(row)
-
-    buttons.append([
-        InlineKeyboardButton(text="🔙 Back", callback_data=f"sel:{video_id}"),
-        InlineKeyboardButton(text="❌ Cancel", callback_data="cancel_action")
+            label = f"🔒 {quality} · {'VIP' if height <= 1080 else 'Pro / MAX'}"
+        buttons.append(InlineKeyboardButton(text=label, callback_data=f"vdl:{video_id}:{res}"))
+    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    rows.append([
+        InlineKeyboardButton(text="‹ Download options", callback_data=f"sel:{video_id}"),
+        InlineKeyboardButton(text="‹ Main menu", callback_data="menu:main"),
     ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
-    return InlineKeyboardMarkup(inline_keyboard=buttons)
 
-
-def get_paywall_keyboard(video_id: str, quality: str) -> InlineKeyboardMarkup:
-    """Keyboard for light monthly/annual passes (₹9 1080p, ₹19 2K/4K, ₹149/yr Max)."""
-    go_p = SUBSCRIPTION_PLANS.get("go", {}).get("price", 9)
-    pro_p = SUBSCRIPTION_PLANS.get("pro", {}).get("price", 19)
-    max_p = SUBSCRIPTION_PLANS.get("max", {}).get("price", 149)
-
+def get_paywall_keyboard(
+    video_id: str,
+    quality: str,
+    free_quality: Optional[str] = None,
+    *,
+    quota_exhausted: bool = False,
+) -> InlineKeyboardMarkup:
+    """Offer the lowest eligible pass and a way back to free video."""
     rows = []
-    if quality == "1080p":
+    if not quota_exhausted:
+        plan_key = "go" if int(quality[:-1]) <= 1080 else "pro"
+        plan = SUBSCRIPTION_PLANS[plan_key]
+        rows.append([InlineKeyboardButton(
+            text=f"Get {plan['name']} · ₹{plan['price']}",
+            callback_data=f"pay:{plan_key}:{video_id}:{quality}",
+        )])
+    if free_quality:
+        rows.append([InlineKeyboardButton(
+            text=f"Continue in {free_quality} · Free", callback_data=f"vdl:{video_id}:{free_quality}",
+        )])
+    rows.append([InlineKeyboardButton(text="‹ Video quality", callback_data=f"opt_video:{video_id}")])
+    if not quota_exhausted:
         rows.append([
-            InlineKeyboardButton(
-                text=f"⚡ Light 1080p (30 Days) — ₹{go_p}",
-                callback_data=f"pay:go:{video_id}:{quality}"
-            )
+            InlineKeyboardButton(text="Compare plans", callback_data="menu:plan"),
+            InlineKeyboardButton(text="Redeem coupon", callback_data="coupon:redeem"),
         ])
-    rows.append([
-        InlineKeyboardButton(
-            text=f"🚀 Pro 4K Pass (30 Days) — ₹{pro_p}",
-            callback_data=f"pay:pro:{video_id}:{quality}"
-        )
-    ])
-    rows.append([
-        InlineKeyboardButton(
-            text=f"👑 Max VIP Annual (1 Year) — ₹{max_p}",
-            callback_data=f"pay:max:{video_id}:{quality}"
-        )
-    ])
-    rows.append([
-        InlineKeyboardButton(
-            text="🎟️ Have a Coupon Code? Redeem Here",
-            callback_data="coupon:redeem"
-        )
-    ])
-    rows.append([
-        InlineKeyboardButton(
-            text="🔙 Back to Video Qualities",
-            callback_data=f"opt_video:{video_id}"
-        ),
-        InlineKeyboardButton(text="❌ Cancel", callback_data="cancel_action")
-    ])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -163,17 +137,17 @@ def get_payment_qr_keyboard(order_id: str, upi_uri: str = "") -> InlineKeyboardM
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="✅ Submit 12-Digit UTR",
+                    text="Submit 12-digit UTR",
                     callback_data=f"submit_utr:{order_id}"
                 )
             ],
             [
                 InlineKeyboardButton(
-                    text="💬 Contact Admin (@coder_chandan)",
+                    text="Contact support",
                     url="https://t.me/coder_chandan"
                 ),
                 InlineKeyboardButton(
-                    text="❌ Cancel Order",
+                    text="Cancel order",
                     callback_data=f"cancel_order:{order_id}"
                 )
             ]
@@ -187,7 +161,7 @@ def get_utr_input_keyboard(order_id: str) -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="❌ Cancel Order",
+                    text="Cancel order",
                     callback_data=f"cancel_order:{order_id}"
                 )
             ]
@@ -201,13 +175,13 @@ def get_utr_check_again_keyboard(order_id: str, utr: str) -> InlineKeyboardMarku
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="💬 Contact Admin (@coder_chandan)",
+                    text="Contact support",
                     url="https://t.me/coder_chandan"
                 ),
             ],
             [
                 InlineKeyboardButton(
-                    text="🔄 Re-check Status",
+                    text="Check status",
                     callback_data=f"recheck_utr:{order_id}"
                 ),
                 InlineKeyboardButton(
@@ -251,9 +225,17 @@ def get_retry_keyboard(
         ],
         [
             InlineKeyboardButton(text="🔙 Change Quality", callback_data=back_callback),
-            InlineKeyboardButton(text="❌ Cancel", callback_data="cancel_action")
+            InlineKeyboardButton(text="‹ Main menu", callback_data="menu:main")
         ]
     ])
+
+
+def get_link_retry_keyboard(platform: str) -> InlineKeyboardMarkup:
+    """Offer to retry the original platform link or return to the main menu."""
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="↻ Retry", callback_data=f"retry_link:{platform}"),
+        InlineKeyboardButton(text="‹ Main menu", callback_data="menu:main"),
+    ]])
 
 
 def get_cancel_download_keyboard(user_id: int) -> InlineKeyboardMarkup:

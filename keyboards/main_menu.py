@@ -89,21 +89,19 @@ def get_session_expired_keyboard() -> InlineKeyboardMarkup:
 def get_plan_catalog_keyboard() -> InlineKeyboardMarkup:
     """Generate keyboard for VIP subscription plans catalog with direct buy options."""
     from config import SUBSCRIPTION_PLANS
-    go_p = SUBSCRIPTION_PLANS.get("go", {}).get("price", 9)
-    pro_p = SUBSCRIPTION_PLANS.get("pro", {}).get("price", 19)
-    max_p = SUBSCRIPTION_PLANS.get("max", {}).get("price", 149)
+    plan_rows = []
+    for key in ("go", "pro", "max"):
+        plan = SUBSCRIPTION_PLANS[key]
+        plan_rows.append([
+            InlineKeyboardButton(
+                text=f"{plan['name']} · ₹{plan['price']} / {plan['days']} days",
+                callback_data=f"buy_plan:{key}",
+            )
+        ])
 
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [
-                InlineKeyboardButton(text=f"⚡ Light 1080p Pass (₹{go_p}/mo)", callback_data="buy_plan:go"),
-            ],
-            [
-                InlineKeyboardButton(text=f"🚀 Pro 4K Pass (₹{pro_p}/mo)", callback_data="buy_plan:pro"),
-            ],
-            [
-                InlineKeyboardButton(text=f"👑 MAX VIP Annual (₹{max_p}/yr)", callback_data="buy_plan:max"),
-            ],
+            *plan_rows,
             [
                 InlineKeyboardButton(text="📊 My Account Status", callback_data="menu:status"),
                 InlineKeyboardButton(text="🎟️ Redeem Coupon", callback_data="coupon:redeem"),
@@ -172,24 +170,22 @@ def _reply_keyboard(rows, placeholder):
 
 
 def get_home_reply_keyboard(is_admin: bool = False):
-    """Donate-first layout: prominent donate CTA on row 1 for business priority."""
+    """Keep the primary download actions below the composer."""
     return _reply_keyboard([
-        ["❤️ DONATE", "🎵 SEARCH SONG"],
         ["▶️ YOUTUBE", "📸 INSTAGRAM", "𝕏 X/Twitter"],
-        ["💎 STATUS", "☰ MORE"],
-    ], "Support us, check status, or search a song…")
+        ["🎵 SEARCH SONG", "☰ MORE"],
+    ], "Paste a link or search for a song…")
 
 
 def get_more_reply_keyboard(is_admin: bool = False):
-    """Secondary actions in a clean 3-row mobile layout without Hide Bar bloat."""
+    """Keep account, rewards, support and navigation in one place."""
     rows = [
+        ["⚡ VIP PLANS", "💎 STATUS"],
         ["🎁 INVITE & EARN", "🎟 REDEEM COUPON"],
         ["📜 HISTORY", "❔ HELP"],
+        ["❤️ DONATE", "⚙️ ADMIN"] if is_admin else ["❤️ DONATE"],
+        ["🏠 MAIN MENU"],
     ]
-    if is_admin:
-        rows.append(["⚙️ ADMIN", "🏠 MAIN MENU"])
-    else:
-        rows.append(["🏠 MAIN MENU"])
     return _reply_keyboard(rows, "Choose an option or return to the main menu…")
 
 

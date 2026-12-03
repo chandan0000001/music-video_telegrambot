@@ -296,7 +296,7 @@ async def test_light_pass_gates_4k_and_donate_minimum_4_inr(tmp_path):
         await cb_start_video_download(cb_4k)
 
     edit_txt = cb_4k.message.edit_text.await_args.kwargs["text"]
-    assert "₹19" in edit_txt and "₹149" in edit_txt
+    assert "₹19" in edit_txt and "60 premium videos" in edit_txt
     assert (await test_db.get_user_subscription(707))["today_used"] == 0
 
     # Donation under ₹4 (< 4) must NOT create order or send QR
@@ -553,11 +553,11 @@ def test_donation_verified_banner_text():
     from handlers.payment import _verified_banner_text
 
     donate_banner = _verified_banner_text({"order_type": "donate", "amount_inr": 10.0}, "669916217795")
-    assert "Confirming your donation receipt" in donate_banner
-    assert "Starting fulfillment" not in donate_banner
+    assert "Thank you for supporting" in donate_banner
+    assert "Your pass is active" not in donate_banner
 
     plan_banner = _verified_banner_text({"order_type": "subscription", "amount_inr": 19.0}, "669916217795")
-    assert "Starting fulfillment" in plan_banner
+    assert "Your pass is active" in plan_banner
 
 
 @pytest.mark.asyncio

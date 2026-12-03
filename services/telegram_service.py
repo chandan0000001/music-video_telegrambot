@@ -217,24 +217,27 @@ class TelegramService:
             return True
         except TelegramEntityTooLarge:
             logger.error(f"TelegramEntityTooLarge: {file_path} exceeded limit")
-            await bot.send_message(
-                chat_id=chat_id,
-                text="❌ **File too large!** The converted audio file exceeds Telegram's upload limits."
-            )
+            if status_message is None:
+                await bot.send_message(
+                    chat_id=chat_id,
+                    text="❌ **File too large!** The converted audio file exceeds Telegram's upload limits."
+                )
             return False
         except TelegramAPIError as e:
             logger.error(f"Telegram API error sending audio to {chat_id}: {e}")
-            await bot.send_message(
-                chat_id=chat_id,
-                text=f"❌ **Upload Failed:** Unable to send the audio file ({e.message})."
-            )
+            if status_message is None:
+                await bot.send_message(
+                    chat_id=chat_id,
+                    text=f"❌ **Upload Failed:** Unable to send the audio file ({e.message})."
+                )
             return False
         except Exception as e:
             logger.exception(f"Unexpected error sending audio to {chat_id}: {e}")
-            await bot.send_message(
-                chat_id=chat_id,
-                text="❌ **Upload Failed:** An unexpected error occurred while transferring your audio."
-            )
+            if status_message is None:
+                await bot.send_message(
+                    chat_id=chat_id,
+                    text="❌ **Upload Failed:** An unexpected error occurred while transferring your audio."
+                )
             return False
         finally:
             if upload_reporter:
@@ -454,27 +457,30 @@ class TelegramService:
             except Exception as comp_err:
                 logger.error(f"Fallback compression failed: {comp_err}")
 
-            await bot.send_message(
-                chat_id=chat_id,
-                text=(
-                    f"❌ **File too large!** The video is {file_size_mb:.1f} MB.\n"
-                    "Telegram Cloud restricts bot uploads to 50 MB unless using a Local Bot API server (`TELEGRAM_API_SERVER` in .env)."
+            if status_message is None:
+                await bot.send_message(
+                    chat_id=chat_id,
+                    text=(
+                        f"❌ **File too large!** The video is {file_size_mb:.1f} MB.\n"
+                        "Telegram Cloud restricts bot uploads to 50 MB unless using a Local Bot API server (`TELEGRAM_API_SERVER` in .env)."
+                    )
                 )
-            )
             return False
         except TelegramAPIError as e:
             logger.error(f"Telegram API error sending video to {chat_id}: {e}")
-            await bot.send_message(
-                chat_id=chat_id,
-                text=f"❌ **Upload Failed:** Unable to send the video ({e.message})."
-            )
+            if status_message is None:
+                await bot.send_message(
+                    chat_id=chat_id,
+                    text=f"❌ **Upload Failed:** Unable to send the video ({e.message})."
+                )
             return False
         except Exception as e:
             logger.exception(f"Unexpected error sending video to {chat_id}: {e}")
-            await bot.send_message(
-                chat_id=chat_id,
-                text="❌ **Upload Failed:** An unexpected error occurred while transferring your video."
-            )
+            if status_message is None:
+                await bot.send_message(
+                    chat_id=chat_id,
+                    text="❌ **Upload Failed:** An unexpected error occurred while transferring your video."
+                )
             return False
         finally:
             if upload_reporter:

@@ -21,7 +21,6 @@ from keyboards.quality_keyboard import (
 from keyboards.main_menu import get_back_to_main_keyboard
 from utils.queue_manager import queue_manager
 from utils.progress import DownloadProgressTracker, AsyncProgressReporter, vanish_status_message
-from utils.animation_helper import send_download_animation, vanish_download_animation
 from utils.task_registry import task_registry
 
 logger = logging.getLogger(__name__)
@@ -199,7 +198,6 @@ async def cb_start_audio_download(callback: CallbackQuery) -> None:
     )
 
     media_title = preserved_title
-    anim_msg = None
 
     # Check per-user limit
     can_start, limit_msg = await queue_manager.can_user_start_job(user_id)
@@ -224,7 +222,6 @@ async def cb_start_audio_download(callback: CallbackQuery) -> None:
         from utils.disk_cleaner import check_disk_space_available_async, cleanup_dir_async
         has_disk, _ = await check_disk_space_available_async(min_free_mb=600)
         if not has_disk:
-            await vanish_download_animation(anim_msg)
             await status_msg.edit_text(
                 legacy_to_html("⚠️ **Server Storage Busy**\n\n"
                 "The server's media buffer is currently handling multiple large downloads. "
@@ -241,16 +238,8 @@ async def cb_start_audio_download(callback: CallbackQuery) -> None:
             status_msg=status_msg
         )
         if not acquired:
-            await vanish_download_animation(anim_msg)
             return
         acquired_slot = True
-
-        # Start companion entertainment animation non-blocking so download starts immediately
-        if not anim_msg:
-            anim_msg = asyncio.create_task(send_download_animation(callback.bot, chat_id))
-
-        retry_cb = f"adl:{video_id}:{selected_format}:{bitrate}"
-        back_cb = f"opt_audio:{video_id}"
 
         tracker = DownloadProgressTracker(
             media_title=media_title,
@@ -282,7 +271,6 @@ async def cb_start_audio_download(callback: CallbackQuery) -> None:
             acquired_slot = False
 
         if not success or not result:
-            await vanish_download_animation(anim_msg)
             await db.update_download_status(download_id, "failed")
             if err and (
                 "access restricted" in err.lower()
@@ -322,13 +310,8 @@ async def cb_start_audio_download(callback: CallbackQuery) -> None:
 
         if sent:
             await db.update_download_status(download_id, "completed")
-            await asyncio.gather(
-                vanish_status_message(status_msg, delay=0.1),
-                vanish_download_animation(anim_msg, delay=0.1),
-                return_exceptions=True,
-            )
+            await vanish_status_message(status_msg, delay=0.1)
         else:
-            await vanish_download_animation(anim_msg)
             await db.update_download_status(download_id, "failed")
             await telegram_service.update_status_with_keyboard(
                 status_msg,
@@ -341,7 +324,6 @@ async def cb_start_audio_download(callback: CallbackQuery) -> None:
         logger.info(f"Audio job aborted by user {user_id} ({canonical_url})")
         if reporter:
             await reporter.stop()
-        await vanish_download_animation(anim_msg)
         await db.update_download_status(download_id, "cancelled")
         try:
             await telegram_service.update_status(
@@ -355,19 +337,16 @@ async def cb_start_audio_download(callback: CallbackQuery) -> None:
     except Exception as e:
         if reporter:
             await reporter.stop()
-        await vanish_download_animation(anim_msg)
         logger.exception(f"Unhandled audio processing error for {canonical_url}: {e}")
         await db.update_download_status(download_id, "failed")
         await telegram_service.update_status_with_keyboard(
             status_msg,
-            f"❌ *Error during processing:*\n{str(e)[:150]}\n\n"
-            f"Click below to retry the download:",
+            "❌ *Audio download failed.* Please try again.",
             reply_markup=get_retry_keyboard(retry_cb, back_cb)
         )
     finally:
         if reporter:
             await reporter.stop()
-        await vanish_download_animation(anim_msg)
         task_registry.unregister(user_id, task=current_task)
         if acquired_slot:
             await queue_manager.release_download_slot(user_id)

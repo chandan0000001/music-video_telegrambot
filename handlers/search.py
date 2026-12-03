@@ -419,8 +419,7 @@ async def handle_user_text(message: Message, state: FSMContext) -> None:
         if not is_valid_youtube_url(normalized_url):
             await send_vanishing_message(
                 message,
-                legacy_to_html("Jaannii gharr akke marunga valid link bhejj 😂👊\n\n"
-                "💡 Sirf **YouTube**, **Instagram**, ya **X (Twitter)** ke links bhejo!"),
+                "<b>Link not supported</b>\n\nPaste an individual YouTube, Instagram, or X link to download media.",
                 delay=90.0,
                 reply_markup=get_back_to_main_keyboard(),
                 parse_mode="HTML"
@@ -488,11 +487,12 @@ async def handle_user_text(message: Message, state: FSMContext) -> None:
         elif requested_mode == UserStates.waiting_for_video_link.state:
             sub = await db.get_user_subscription(user.id if user else 0)
             keyboard = get_video_quality_keyboard(
-                video_id, info.get("available_resolutions") or ["360p", "480p", "720p", "1080p"],
+                video_id, info.get("available_resolutions") or [],
                 is_admin=bool(user and user.id in ADMIN_IDS),
                 has_active_sub=bool(sub and sub.get("is_active")),
                 plan_tier=sub.get("plan_tier") if sub else None)
-            desc = f"🎬 <b>{safe_title}</b>\n\nChoose a video quality:"
+            desc = (f"🎬 <b>Choose video quality</b>\n\n<b>Title:</b> {safe_title}\n\n"
+                    "Through <b>720p</b> is free. Higher qualities require a paid pass.")
 
         try:
             await inspect_msg.edit_text(

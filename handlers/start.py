@@ -26,23 +26,15 @@ router = Router(name="start_router")
 
 
 def get_welcome_text(user_name: str = "Music Lover") -> str:
-    """Clean, mobile-friendly welcome card."""
+    """Show users how to start in a single message."""
     return (
-        "🎧 <b>Music &amp; Video Downloader</b>\n"
-        "────────────────────\n"
-        "▶️ YouTube · 📸 Instagram or X\n"
-        "🎵 Studio Audio (MP3, M4A, WAV)\n"
-        "🎬 HD &amp; 4K Video (up to 2 GB)\n\n"
-        f"👋 Welcome, <b>{html.escape(user_name)}</b>!\n"
-        "💡 <i>Use the menu below or paste any link to start.</i>"
+        "🎵 <b>Music &amp; Video Downloader</b>\n\n"
+        f"Hi, <b>{html.escape(user_name)}</b>! Paste a YouTube, Instagram, or X link to get started.\n"
+        "Looking for a song? Tap <b>Search Song</b>."
     )
 
 
-MAIN_MENU_TEXT = (
-    "⚡ <b>MAIN MENU</b>\n"
-    "────────────────────\n"
-    "Choose an option below or paste any supported link."
-)
+MAIN_MENU_TEXT = "🎵 <b>Music &amp; Video Downloader</b>\n\nPaste a link or tap <b>Search Song</b>."
 
 
 WELCOME_TEXT = get_welcome_text("Music Lover")
@@ -264,7 +256,7 @@ async def cmd_or_cb_status(event: Message | CallbackQuery) -> None:
             "────────────────────\n"
             f"• <b>Active Plan:</b> <b>{html.escape(badge)}</b>\n"
             f"• <b>Today's HD Quota:</b> <code>{remaining}/{limit}</code> remaining (used {used})\n"
-            f"• <b>Audio Downloads:</b> Unlimited (320kbps MP3 / M4A / FLAC)\n"
+            f"• <b>Audio Downloads:</b> Unlimited (320kbps MP3 / M4A / WAV)\n"
             f"• <b>Expires On:</b> <code>{html.escape(exp_ist)}</code>\n"
             f"• <b>Status:</b> 🟢 Active Subscription\n\n"
             "⚡ <i>Failed or cancelled VIP downloads automatically refund your quota.</i>"
@@ -303,31 +295,18 @@ async def cmd_or_cb_plan(event: Message | CallbackQuery) -> None:
     if not user:
         return
 
-    go_p = SUBSCRIPTION_PLANS.get("go", {}).get("price", 9)
-    go_l = SUBSCRIPTION_PLANS.get("go", {}).get("daily_limit", 30)
-    pro_p = SUBSCRIPTION_PLANS.get("pro", {}).get("price", 19)
-    pro_l = SUBSCRIPTION_PLANS.get("pro", {}).get("daily_limit", 60)
-    max_p = SUBSCRIPTION_PLANS.get("max", {}).get("price", 149)
-    max_l = SUBSCRIPTION_PLANS.get("max", {}).get("daily_limit", 150)
-
+    plans = []
+    for key, quality in (("go", "1080p"), ("pro", "1080p, 2K and 4K"), ("max", "1080p, 2K and 4K")):
+        plan = SUBSCRIPTION_PLANS[key]
+        plans.append(
+            f"<b>{html.escape(plan['name'])}</b> · ₹{plan['price']} for {plan['days']} days\n"
+            f"{quality} · {plan['daily_limit']} premium videos per day"
+        )
     text = (
-        "💎 <b>VIP SUBSCRIPTION PLANS &amp; PRICING</b>\n"
-        "────────────────────\n"
-        "Upgrade to VIP for crystal-clear 1080p &amp; 4K UHD video downloads, ultra-fast servers, and queue bypass.\n\n"
-        f"⚡ <b>Light 1080p Pass — ₹{go_p} / 30 Days</b>\n"
-        f"• 1080p Full HD video downloads unlocked\n"
-        f"• <b>{go_l} HD Videos/day</b> daily limit\n"
-        "• High-speed dedicated bandwidth\n\n"
-        f"🚀 <b>Pro 4K Pass — ₹{pro_p} / 30 Days</b>\n"
-        "• 1080p, 1440p (2K) &amp; 2160p (4K UHD) unlocked\n"
-        f"• <b>{pro_l} HD/4K Videos/day</b> daily limit\n"
-        "• High queue priority &amp; faster delivery\n\n"
-        f"👑 <b>MAX VIP Annual — ₹{max_p} / 1 Year</b> 🔥 <i>(Best Value • Save 35%)</i>\n"
-        "• All resolutions unlocked (1080p, 2K, 4K UHD, 2GB+)\n"
-        f"• <b>{max_l} HD/4K Videos/day</b> daily limit\n"
-        "• Highest priority queue (Instant Download)\n"
-        "• 365 Days uninterrupted VIP access\n\n"
-        "👇 <i>Tap a plan below to generate an instant UPI QR code:</i>"
+        "💎 <b>Video plans</b>\n\n"
+        "YouTube downloads through <b>720p are free</b>. Pick a pass for higher quality.\n\n"
+        + "\n\n".join(plans)
+        + "\n\nPay once for the pass via UPI."
     )
 
     kb = get_plan_catalog_keyboard()

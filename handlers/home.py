@@ -42,9 +42,7 @@ async def handle_home_button(message: Message, state: FSMContext) -> None:
     if action == "more":
         is_admin = bool(message.from_user and message.from_user.id in ADMIN_IDS)
         await message.answer(
-            "☰ <b>MORE</b>\n────────────────────\n"
-            "Rewards, history, and help below.\n"
-            "💡 Also available: /status · /plan · /privacy · /about",
+            "☰ <b>More</b>\n\nManage your plan, redeem rewards, or get help.",
             parse_mode="HTML", reply_markup=get_more_reply_keyboard(is_admin),
         )
     elif action == "main":

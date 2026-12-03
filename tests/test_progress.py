@@ -92,7 +92,7 @@ def test_retry_keyboard():
     assert buttons[0][0].callback_data == "vdl:Xkqy6u0KJso:1080p"
     assert buttons[1][0].text == "🔙 Change Quality"
     assert buttons[1][0].callback_data == "opt_video:Xkqy6u0KJso"
-    assert buttons[1][1].text == "❌ Cancel"
+    assert buttons[1][1].callback_data == "menu:main"
 
 
 def test_upload_progress_tracker():
@@ -111,7 +111,7 @@ def test_upload_progress_tracker():
     assert tracker.percentage == 50.0
 
     card = tracker.render_upload_card()
-    assert "Uploading Video" in card
+    assert "Sending Video" in card
     assert "Part 1 of 3" in card
     assert "50.0%" in card
     assert "20.0 MB / 40.0 MB" in card
